@@ -14,6 +14,9 @@ use anyhow::{anyhow, Result};
 
 const SYSTEM_DB: &str = "/var/lib/pacman";
 const MAX_AGE: Duration = Duration::from_secs(3 * 60 * 60);
+/// Written after every successful `pacman -Sy`. The database files keep the server's modification time and are not
+/// rewritten when nothing changed, so their age alone says nothing about when we last asked the mirrors.
+const CHECKED_MARKER: &str = ".checked";
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn dir() -> PathBuf {
@@ -38,13 +41,23 @@ pub fn local_dbpath() -> PathBuf {
 
 /// Refreshes the copy now, e.g. for an explicit update check.
 pub fn refresh_now() -> Result<()> {
-    refresh(&dir(), Path::new(SYSTEM_DB), true)
+    refresh_within(&dir(), Path::new(SYSTEM_DB), Duration::ZERO)
+}
+
+/// Refreshes the copy unless the mirrors were asked less than `max_age` ago. The Store opens several pages that each
+/// want a current update list within the same few seconds; one `pacman -Sy` serves them all.
+pub fn refresh_unless_recent(max_age: Duration) -> Result<()> {
+    refresh_within(&dir(), Path::new(SYSTEM_DB), max_age)
 }
 
 fn refresh(copy: &Path, system: &Path, force: bool) -> Result<()> {
+    refresh_within(copy, system, if force { Duration::ZERO } else { MAX_AGE })
+}
+
+fn refresh_within(copy: &Path, system: &Path, max_age: Duration) -> Result<()> {
     let _guard = SYNC_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     prepare(copy, system)?;
-    if !force && is_fresh(&copy.join("sync"), MAX_AGE) {
+    if !max_age.is_zero() && is_fresh(&copy.join("sync"), max_age) {
         return Ok(());
     }
     // fakeroot lets pacman write the copy as the normal user, like checkupdates;
@@ -60,7 +73,14 @@ fn refresh(copy: &Path, system: &Path, force: bool) -> Result<()> {
     if !output.status.success() {
         return Err(anyhow!("{}", String::from_utf8_lossy(&output.stderr).trim()));
     }
+    mark_checked(copy);
     Ok(())
+}
+
+/// Remembers that the mirrors were just asked, so unchanged databases do not trigger another `-Sy` on every query.
+fn mark_checked(copy: &Path) {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _ = fs::write(copy.join(CHECKED_MARKER), now.to_string());
 }
 
 /// Creates the copy: installed state comes from the real local database, and
@@ -109,7 +129,9 @@ fn has_sync_data(copy: &Path) -> bool {
 }
 
 fn is_fresh(sync: &Path, max_age: Duration) -> bool {
+    let marker = sync.parent().map(|copy| copy.join(CHECKED_MARKER));
     let newest = database_files(sync)
+        .chain(marker)
         .filter_map(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok())
         .max();
     newest
@@ -165,6 +187,23 @@ mod tests {
         prepare(&copy, &system).unwrap();
         assert_eq!(fs::read(copy.join("sync/signed.db")).unwrap(), b"system db");
         assert!(copy.join("sync/signed.db.sig").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unchanged_databases_count_as_fresh_after_a_successful_check() {
+        let root = temp_dir("marker");
+        let (copy, sync) = (root.join("copy"), root.join("copy/sync"));
+        fs::create_dir_all(&sync).unwrap();
+        let database = sync.join("extra.db");
+        fs::write(&database, b"db").unwrap();
+        // The mirror's file is ten hours old and pacman leaves it alone while it is unchanged.
+        let old = SystemTime::now() - Duration::from_secs(10 * 60 * 60);
+        fs::File::options().write(true).open(&database).unwrap().set_modified(old).unwrap();
+        assert!(!is_fresh(&sync, MAX_AGE), "old database files alone are stale");
+        mark_checked(&copy);
+        assert!(is_fresh(&sync, MAX_AGE), "a recent successful check keeps the copy fresh");
+        assert!(!is_fresh(&sync, Duration::ZERO));
         let _ = fs::remove_dir_all(root);
     }
 

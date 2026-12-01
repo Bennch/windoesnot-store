@@ -251,10 +251,10 @@ impl UpdatesPage {
         let group_callback = self.group_callback.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            // Refresh the search copy regardless of its age: this runs every
-            // time the Updates page is shown, so a stale cache would mean a
-            // visibly wrong "no updates" right after one was just installed.
-            if let Err(err) = crate::core::syncdb::refresh_now() {
+            // Refresh the search copy unless the mirrors were asked a moment ago: the Store builds several pages that
+            // each run this within the same few seconds, and installed packages come from the real local database
+            // anyway, so skipping a repeat never shows an update that was just installed.
+            if let Err(err) = crate::core::syncdb::refresh_unless_recent(std::time::Duration::from_secs(90)) {
                 eprintln!("windoesnot-store: update check without fresh database: {err}");
             }
             let plugins_available = crate::core::desktop_gate::plugin_can_install();
