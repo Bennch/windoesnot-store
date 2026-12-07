@@ -25,6 +25,8 @@ pub enum Category {
     Social,
     Media,
     Develop,
+    /// WinDoesNot's own programs; shown in their own row, not as a category tile.
+    Own,
 }
 
 impl Category {
@@ -37,6 +39,7 @@ impl Category {
             Category::Social => &["Network"],
             Category::Media => &["AudioVideo", "Audio", "Video"],
             Category::Develop => &["Development"],
+            Category::Own => &[],
         }
     }
 
@@ -57,6 +60,7 @@ impl Category {
             Category::Social => ("Sozial", "Social"),
             Category::Media => ("Medien", "Media"),
             Category::Develop => ("Programmieren", "Develop"),
+            Category::Own => ("WinDoesNot", "WinDoesNot"),
         };
         if language() == Language::De { de } else { en }
     }
@@ -69,6 +73,7 @@ impl Category {
             Category::Social => "applications-internet",
             Category::Media => "applications-multimedia",
             Category::Develop => "applications-development",
+            Category::Own => "windoesnot",
         }
     }
 
@@ -81,6 +86,7 @@ impl Category {
             Category::Social => "cat-social",
             Category::Media => "cat-media",
             Category::Develop => "cat-develop",
+            Category::Own => "cat-work",
         }
     }
 }
@@ -188,6 +194,17 @@ pub const APPS: &[HomeApp] = &[
     HomeApp { package: "virt-manager", flathub: "org.virt_manager.virt-manager", name: "Virt-Manager", category: Category::Develop, summary_de: "Virtuelle Maschinen verwalten", summary_en: "Manage virtual machines" },
 ];
 
+/// WinDoesNot's own programs (icons and names come from `core::icons::OWN_APPS`).
+pub const OWN_APPS: &[HomeApp] = &[
+    HomeApp { package: "windoesnot-bluetooth", flathub: "", name: "WinDoesNot Bluetooth", category: Category::Own, summary_de: "Geräte koppeln und verbinden", summary_en: "Pair and connect devices" },
+    HomeApp { package: "windoesnot-network", flathub: "", name: "WinDoesNot Network", category: Category::Own, summary_de: "WLAN, Kabel und VPN verwalten", summary_en: "Manage Wi-Fi, wired and VPN connections" },
+    HomeApp { package: "windoesnot-audio", flathub: "", name: "WinDoesNot Audio", category: Category::Own, summary_de: "Klang verbessern: Equalizer und Effekte", summary_en: "Improve sound: equalizer and effects" },
+    HomeApp { package: "windoesnot-graphics", flathub: "", name: "WinDoesNot Graphics", category: Category::Own, summary_de: "Grafikkarte überwachen und einstellen (AMD, NVIDIA, Intel)", summary_en: "Monitor and tune your graphics card (AMD, NVIDIA, Intel)" },
+    HomeApp { package: "windoesnot-controller", flathub: "", name: "WinDoesNot Controller", category: Category::Own, summary_de: "Gamepads anschließen, Tasten belegen und als Xbox-Controller nutzen", summary_en: "Connect gamepads, map buttons and use them as an Xbox controller" },
+    HomeApp { package: "windoesnot-device-manager", flathub: "", name: "Device Manager", category: Category::Own, summary_de: "Hardware und Treiber verwalten", summary_en: "Manage hardware and drivers" },
+    HomeApp { package: "windoesnot-winmode", flathub: "", name: "Windows mode", category: Category::Own, summary_de: "Windows-Programme in einer eigenen Windows-Umgebung nutzen", summary_en: "Run Windows programs in their own Windows environment" },
+];
+
 pub fn app(package: &str) -> Option<&'static HomeApp> {
     APPS.iter().find(|app| app.package == package)
 }
@@ -195,6 +212,15 @@ pub fn app(package: &str) -> Option<&'static HomeApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_apps_have_icon_and_name_entries() {
+        for app in OWN_APPS {
+            let (_, title) = crate::core::icons::own_app(app.package).unwrap_or_else(|| panic!("{}", app.package));
+            assert_eq!(title, app.name);
+        }
+        assert_eq!(OWN_APPS.len(), crate::core::icons::OWN_APPS.len());
+    }
 
     #[test]
     fn curated_references_exist() {

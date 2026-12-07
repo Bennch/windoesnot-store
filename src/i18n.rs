@@ -34,6 +34,7 @@ const DE: &[(&str, &str)] = &[
     ("Open Updates", "Updates öffnen"),
     ("View Installed", "Installierte anzeigen"),
     ("Featured", "Empfohlen"),
+    ("WinDoesNot apps", "WinDoesNot-Programme"),
     ("Popular", "Beliebt"),
     ("Updates the whole system first: {} updates are waiting, this can take a while.", "Aktualisiert zuerst das ganze System: {} Updates warten, das kann dauern."),
     ("Updates the whole system first ({} updates are waiting) and is built on this computer.", "Aktualisiert zuerst das ganze System ({} Updates warten) und wird auf diesem Computer gebaut."),

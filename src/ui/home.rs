@@ -39,6 +39,9 @@ pub struct HomePage {
     quick_status: gtk::Label,
     quick_results: gtk::FlowBox,
     full_search: gtk::Button,
+    /// WinDoesNot's own programs, shown when the WinDoesNot repository is configured.
+    own_title: gtk::Label,
+    own: gtk::FlowBox,
     popular_title: gtk::Label,
     popular: gtk::FlowBox,
     trending_title: gtk::Label,
@@ -136,6 +139,9 @@ impl HomePage {
             label.set_visible(false);
             label
         };
+        let own_title = section(t("WinDoesNot apps"));
+        let own = card::tile_grid();
+        own.set_visible(false);
         let popular_title = section(t("Popular"));
         let popular = card::tile_grid();
         popular.set_visible(false);
@@ -151,6 +157,8 @@ impl HomePage {
         let discover_status = gtk::Label::new(None);
         discover_status.add_css_class("dim-label");
         discover_status.set_margin_bottom(24);
+        browse.append(&own_title);
+        browse.append(&own);
         browse.append(&popular_title);
         browse.append(&popular);
         browse.append(&native_title);
@@ -206,6 +214,8 @@ impl HomePage {
             quick_status,
             quick_results,
             full_search,
+            own_title,
+            own,
             popular_title,
             popular,
             trending_title,
@@ -242,6 +252,7 @@ impl HomePage {
             self.categories.attach(&tile, (index % 3) as i32, (index / 3) as i32, 1, 1);
         }
 
+        self.load_own(&ctx, &handles);
         self.load_flathub(&ctx, &handles);
         self.bind_quick_search(&ctx, &handles);
 
@@ -355,6 +366,28 @@ impl HomePage {
 
     /// Flathub's popular and trending apps, filled in once the network answers.
     /// Apps that the curated list offers from the repositories use that entry.
+    /// Our own programs that the configured repositories actually offer (`pacman -Sl`, no refresh).
+    fn load_own(&self, ctx: &AppContext, handles: &UiHandles) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(offered_packages(home_data::OWN_APPS));
+        });
+        let (page, ctx, handles) = (self.clone(), ctx.clone(), handles.clone());
+        glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
+            Ok(offered) => {
+                for app in home_data::OWN_APPS.iter().filter(|app| offered.contains(app.package)) {
+                    page.own.insert(&page.app_tile(app, &ctx, &handles), -1);
+                }
+                let any = !offered.is_empty();
+                page.own_title.set_visible(any);
+                page.own.set_visible(any);
+                ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => ControlFlow::Break,
+        });
+    }
+
     fn load_flathub(&self, ctx: &AppContext, handles: &UiHandles) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -795,6 +828,21 @@ fn fetch_flathub(collection: &str, page: u32, per_page: u32) -> Vec<FlathubApp> 
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Names from `apps` that some configured repository offers.
+fn offered_packages(apps: &[HomeApp]) -> HashSet<&'static str> {
+    let dbpath = crate::core::syncdb::local_dbpath();
+    let output = std::process::Command::new("pacman")
+        .arg("--dbpath")
+        .arg(&dbpath)
+        .arg("-Sl")
+        .env("LC_ALL", "C")
+        .output();
+    let Ok(output) = output else { return HashSet::new() };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let listed: HashSet<&str> = text.lines().filter_map(|line| line.split_whitespace().nth(1)).collect();
+    apps.iter().filter(|app| listed.contains(app.package)).map(|app| app.package).collect()
 }
 
 fn clear_grid(grid: &gtk::FlowBox) {

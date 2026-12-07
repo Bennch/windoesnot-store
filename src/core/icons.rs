@@ -77,8 +77,28 @@ pub fn normalize(name: &str) -> String {
 }
 
 /// The package name followed by the names left after removing AUR suffixes.
+/// WinDoesNot's own programs: (package, icon theme name, display name). They live in the
+/// WinDoesNot repository and have no Flathub or Arch catalogue entry.
+pub const OWN_APPS: &[(&str, &str, &str)] = &[
+    ("windoesnot-bluetooth", "me.windoesnot.Bluetooth", "WinDoesNot Bluetooth"),
+    ("windoesnot-network", "me.windoesnot.Network", "WinDoesNot Network"),
+    ("windoesnot-audio", "me.windoesnot.Audio", "WinDoesNot Audio"),
+    ("windoesnot-graphics", "me.windoesnot.Graphics", "WinDoesNot Graphics"),
+    ("windoesnot-controller", "me.windoesnot.Controller", "WinDoesNot Controller"),
+    ("windoesnot-device-manager", "me.windoesnot.DeviceManager", "Device Manager"),
+    ("windoesnot-winmode", "windoesnot-windows-program", "Windows mode"),
+];
+
+/// (icon theme name, display name) of one of our own programs.
+pub fn own_app(package: &str) -> Option<(&'static str, &'static str)> {
+    OWN_APPS.iter().find(|(name, _, _)| *name == package).map(|(_, icon, title)| (*icon, *title))
+}
+
 pub fn base_names(package: &str) -> Vec<String> {
     let mut names = vec![package.to_string()];
+    if let Some((icon, _)) = own_app(package) {
+        names.push(icon.to_string());
+    }
     let mut current = package;
     for suffix in ["-git", "-bin", "-appimage", "-stable", "-desktop"] {
         if let Some(stripped) = current.strip_suffix(suffix) {
@@ -173,6 +193,9 @@ fn papirus_index() -> &'static HashMap<String, PathBuf> {
 /// One display name for every list: the catalogue name when the app is known (Arch or Flathub AppStream),
 /// else the readable last segment of an application id (`com.google.Chrome` -> `Chrome`), else `fallback`.
 pub fn display_name(package: &str, flathub_id: Option<&str>, fallback: &str) -> String {
+    if let Some((_, title)) = own_app(package) {
+        return title.to_string();
+    }
     if let Some(id) = flathub_id {
         if let Some(name) = flathub_names().get(id) {
             return name.clone();
