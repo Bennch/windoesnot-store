@@ -38,6 +38,7 @@ pub mod installed;
 pub mod search;
 pub mod settings;
 pub mod updates;
+pub mod windows;
 pub mod widgets;
 
 #[derive(Clone)]
@@ -638,6 +639,10 @@ pub fn build_ui(app: &adw::Application) {
     sidebar.append(&build_nav_row("view-app-grid-symbolic", t("Installed")));
     sidebar.append(&build_nav_row("system-update-symbolic", t("Updates")));
     sidebar.append(&build_nav_row("preferences-system-symbolic", t("Settings")));
+    let windows_enabled = windows::mode_ready();
+    if windows_enabled {
+        sidebar.append(&build_nav_row("applications-other-symbolic", t("Windows apps")));
+    }
 
     let sidebar_root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     sidebar_root.add_css_class("sidebar-root");
@@ -695,12 +700,14 @@ pub fn build_ui(app: &adw::Application) {
     let installed_page = installed::InstalledPage::new();
     let updates_page = updates::UpdatesPage::new();
     let settings_page = settings::SettingsPage::new();
+    let windows_page = windows::WindowsPage::new();
 
     stack.add_named(&home_page.root, Some("home"));
     stack.add_named(&search_page.root, Some("search"));
     stack.add_named(&installed_page.root, Some("installed"));
     stack.add_named(&updates_page.root, Some("updates"));
     stack.add_named(&settings_page.root, Some("settings"));
+    stack.add_named(&windows_page.root, Some("windows"));
     stack.set_visible_child_name("home");
 
     let nav_view = adw::NavigationView::new();
@@ -828,6 +835,7 @@ pub fn build_ui(app: &adw::Application) {
     let main_page_for_sidebar = main_page.clone();
     let updates_for_sidebar = updates_page.clone();
     let installed_for_sidebar = installed_page.clone();
+    let windows_for_sidebar = windows_page.clone();
     // GTK re-emits row-selected for the current row when focus moves, e.g. when
     // a details page is pushed; returning to the main page then would close it
     // again at once. Only a changed selection switches pages here; clicking the
@@ -859,6 +867,10 @@ pub fn build_ui(app: &adw::Application) {
                     updates_for_sidebar.refresh(ctx_for_sidebar.clone(), Some(handles_for_sidebar.toasts.clone()));
                 }
                 4 => stack_for_sidebar.set_visible_child_name("settings"),
+                5 if windows_enabled => {
+                    stack_for_sidebar.set_visible_child_name("windows");
+                    windows_for_sidebar.refresh();
+                }
                 _ => {}
             }
         }
