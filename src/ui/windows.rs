@@ -295,14 +295,43 @@ impl WindowsPage {
             let label = gtk::Label::new(Some(heading));
             label.add_css_class("heading");
             label.set_xalign(0.0);
-            label.set_margin_top(6);
-            catalog.append(&label);
+            label.set_hexpand(true);
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            header.set_margin_top(6);
+            header.append(&label);
+            catalog.append(&header);
             let grid = crate::ui::widgets::card::tile_grid();
+            let mut tiles: Vec<(String, gtk::Box)> = Vec::new();
             for row in group {
                 let page = self.clone();
                 let (tile, button) = catalog_tile(row, false, move || page.refresh_installed_list());
                 if let Some(id) = row["id"].as_str() { buttons.push((id.to_owned(), button)); }
                 grid.insert(&tile, -1);
+                tiles.push((row["version"].as_str().unwrap_or("").to_owned(), tile));
+            }
+            // Office comes in several versions: one at a time, the newest
+            // first (365 is a subscription, listed with every version).
+            let mut versions: Vec<String> = tiles.iter().map(|(v, _)| v.clone())
+                .filter(|v| !v.is_empty() && v != "365").collect();
+            versions.sort_by(|a, b| b.cmp(a));
+            versions.dedup();
+            if versions.len() > 1 {
+                let labels: Vec<String> = versions.iter().map(|v| format!("Office {v}")).collect();
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let picker = gtk::DropDown::from_strings(&refs);
+                picker.set_valign(gtk::Align::Center);
+                picker.set_tooltip_text(Some(t("Office version")));
+                header.append(&picker);
+                let show = move |chosen: &str| {
+                    for (version, tile) in &tiles {
+                        let visible = version.is_empty() || version == "365" || version == chosen;
+                        if let Some(child) = tile.parent() { child.set_visible(visible); }
+                    }
+                };
+                show(&versions[0]);
+                picker.connect_selected_notify(move |d| {
+                    if let Some(v) = versions.get(d.selected() as usize) { show(v); }
+                });
             }
             catalog.append(&grid);
         }
@@ -444,7 +473,13 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
             Err(_) => gtk::glib::ControlFlow::Break,
         });
     });
-    if let Some(picker) = &picker { tile.append(picker); }
+    if let Some(picker) = &picker {
+        // Small, under the text, so the name keeps its width.
+        picker.add_css_class("flat");
+        picker.add_css_class("caption");
+        picker.set_halign(gtk::Align::Start);
+        text.append(picker);
+    }
     tile.append(&button);
     (tile, button)
 }
@@ -461,7 +496,7 @@ fn source_label(source: &str) -> &'static str {
 
 fn show_installed(button: &gtk::Button) {
     // The source choice next to it no longer matters.
-    if let Some(picker) = button.prev_sibling().and_downcast::<gtk::DropDown>() { picker.set_visible(false); }
+    if let Some(picker) = button.prev_sibling().and_then(|text| text.last_child()).and_downcast::<gtk::DropDown>() { picker.set_visible(false); }
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&gtk::Image::from_icon_name("object-select-symbolic"));
     content.append(&gtk::Label::new(Some(t("Installed"))));
