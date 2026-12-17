@@ -629,7 +629,8 @@ pub fn build_ui(app: &adw::Application) {
     queue_button.add_css_class("queue-button");
 
     let sidebar = gtk::ListBox::new();
-    sidebar.add_css_class("navigation-sidebar");
+    // Not "navigation-sidebar": the desktop's gtk.css gives those rows an
+    // accent stroke of its own, which stood next to ours (two strokes).
     sidebar.add_css_class("aurora-nav");
     sidebar.set_selection_mode(gtk::SelectionMode::Single);
     sidebar.set_activate_on_single_click(true);
@@ -639,7 +640,7 @@ pub fn build_ui(app: &adw::Application) {
     sidebar.append(&build_nav_row("view-app-grid-symbolic", t("Installed")));
     sidebar.append(&build_nav_row("system-update-symbolic", t("Updates")));
     sidebar.append(&build_nav_row("preferences-system-symbolic", t("Settings")));
-    let windows_enabled = windows::mode_ready();
+    let windows_enabled = windows::mode_installed();
     if windows_enabled {
         sidebar.append(&build_nav_row("applications-other-symbolic", t("Windows apps")));
     }
@@ -706,7 +707,7 @@ pub fn build_ui(app: &adw::Application) {
     stack.add_named(&search_page.root, Some("search"));
     stack.add_named(&installed_page.root, Some("installed"));
     stack.add_named(&updates_page.root, Some("updates"));
-    stack.add_named(&settings_page.root, Some("settings"));
+    stack.add_named(&settings_page.page, Some("settings"));
     stack.add_named(&windows_page.root, Some("windows"));
     stack.set_visible_child_name("home");
 

@@ -10,6 +10,9 @@ use crate::i18n::{t, tf};
 #[derive(Clone)]
 pub struct SettingsPage {
     pub root: adw::PreferencesPage,
+    /// The page as shown: the same title row as the other pages above the
+    /// settings (without it the first group sat beside the header buttons).
+    pub page: gtk::Box,
     theme_row: adw::ComboRow,
     terminal_mode_row: adw::ComboRow,
     terminal_emulator_row: adw::ComboRow,
@@ -115,8 +118,22 @@ impl SettingsPage {
         root.add(&cache_group);
         root.add(&about_group);
 
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        page.add_css_class("page-root");
+        page.set_margin_top(12);
+        page.set_margin_bottom(12);
+        page.set_margin_start(12);
+        page.set_margin_end(12);
+        let title = gtk::Label::new(Some(t("Settings")));
+        title.add_css_class("title-2");
+        title.add_css_class("page-title");
+        title.set_xalign(0.0);
+        page.append(&title);
+        page.append(&root);
+
         Self {
             root,
+            page,
             theme_row,
             terminal_mode_row,
             terminal_emulator_row,

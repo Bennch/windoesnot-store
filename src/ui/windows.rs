@@ -10,6 +10,12 @@ fn call(args: &[&str]) -> Option<serde_json::Value> {
     serde_json::from_slice(&output.stdout).ok()
 }
 
+/// Windows mode is installed (its command is on PATH): the page is shown
+/// then, before setup too, so it can lead to setting Windows mode up.
+pub fn mode_installed() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("windoesnot-winmode").is_file()))
+}
+
 /// Windows mode is set up and knows apps: its app list (written by the
 /// Windows mode agent) is there and not empty. A file check, so opening the
 /// Store never waits for Windows mode.
@@ -26,6 +32,7 @@ pub fn mode_ready() -> bool {
 pub struct WindowsPage {
     pub root: gtk::Box,
     list: gtk::ListBox,
+    install: gtk::Button,
 }
 
 impl WindowsPage {
@@ -45,6 +52,7 @@ impl WindowsPage {
         let install = gtk::Button::with_label(t("Install a Windows program"));
         install.set_halign(gtk::Align::Start);
         root.append(&install);
+        let install_button = install.clone();
         install.connect_clicked(move |_| {
             let chooser = gtk::FileChooserNative::new(Some(t("Install a Windows program")),
                 None::<&gtk::Window>, gtk::FileChooserAction::Open, Some(t("Open")), Some(t("Cancel")));
@@ -73,11 +81,17 @@ impl WindowsPage {
         scroller.set_vexpand(true);
         scroller.set_child(Some(&list));
         root.append(&scroller);
-        Self { root, list }
+        Self { root, list, install: install_button }
     }
 
     pub fn refresh(&self) {
         while let Some(row) = self.list.first_child() { self.list.remove(&row); }
+        let ready = mode_ready();
+        self.install.set_visible(ready);
+        if !ready {
+            self.list.append(&not_set_up());
+            return;
+        }
         let mut apps = call(&["apps"]).and_then(|v| v["apps"].as_array().cloned()).unwrap_or_default();
         if apps.is_empty() {
             self.list.append(&gtk::Label::new(Some(t("No Windows apps found"))));
@@ -152,4 +166,30 @@ impl WindowsPage {
             self.list.append(&row);
         }
     }
+}
+
+/// Before setup: what the page is for, and the way to Settings, Windows mode.
+fn not_set_up() -> gtk::Box {
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    box_.set_margin_top(24);
+    box_.set_margin_bottom(24);
+    box_.set_margin_start(12);
+    box_.set_margin_end(12);
+    let title = gtk::Label::new(Some(t("Windows mode is not set up yet")));
+    title.add_css_class("title-4");
+    title.set_xalign(0.0);
+    let text = gtk::Label::new(Some(t("Once it is set up, its Windows programs appear here: open them, show them in Start or hide them, uninstall them, or install a new one.")));
+    text.set_wrap(true);
+    text.set_xalign(0.0);
+    text.add_css_class("dim-label");
+    let setup = gtk::Button::with_label(t("Set up Windows mode"));
+    setup.add_css_class("suggested-action");
+    setup.set_halign(gtk::Align::Start);
+    setup.connect_clicked(|_| {
+        let _ = Command::new("qs").args(["ipc", "call", "windoesnot-welcome", "settings", "winmode"]).spawn();
+    });
+    box_.append(&title);
+    box_.append(&text);
+    box_.append(&setup);
+    box_
 }
