@@ -18,6 +18,9 @@ pub struct SearchPage {
     source_filter: gtk::DropDown,
     state_filter: gtk::DropDown,
     results: gtk::FlowBox,
+    /// Windows programs from the Windows mode catalog that match, above
+    /// the packages, each marked as a Windows program.
+    windows: gtk::Box,
     status: gtk::Label,
     source_hint: gtk::Label,
     show_more_btn: gtk::Button,
@@ -92,7 +95,12 @@ impl SearchPage {
         scroller.set_hexpand(true);
         scroller.set_vexpand(true);
         scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scroller.set_child(Some(&results));
+        let windows = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        windows.set_visible(false);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.append(&windows);
+        content.append(&results);
+        scroller.set_child(Some(&content));
         root.append(&scroller);
 
         Self {
@@ -101,6 +109,7 @@ impl SearchPage {
             source_filter,
             state_filter,
             results,
+            windows,
             status,
             source_hint,
             show_more_btn,
@@ -129,6 +138,7 @@ impl SearchPage {
             let id = glib::timeout_add_local(std::time::Duration::from_millis(350), move || {
                 *debounce_inner.borrow_mut() = None;
                 let query = query.trim().to_string();
+                page.show_windows(&query);
                 if query.is_empty() {
                     page.reset_result_limit();
                     page.status.set_text(t("Type a package name to search."));
@@ -289,6 +299,23 @@ impl SearchPage {
             );
             self.results.insert(&row, -1);
         }
+    }
+
+    fn show_windows(&self, query: &str) {
+        while let Some(child) = self.windows.first_child() { self.windows.remove(&child); }
+        let rows = crate::ui::windows::catalog_matches(query);
+        self.windows.set_visible(!rows.is_empty());
+        if rows.is_empty() { return; }
+        let heading = gtk::Label::new(Some(t("Windows programs")));
+        heading.add_css_class("heading");
+        heading.set_xalign(0.0);
+        self.windows.append(&heading);
+        let grid = card::tile_grid();
+        for row in &rows {
+            let (tile, _) = crate::ui::windows::catalog_tile(row, true, || {});
+            grid.insert(&tile, -1);
+        }
+        self.windows.append(&grid);
     }
 
     pub fn clear_results(&self) {

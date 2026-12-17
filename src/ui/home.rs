@@ -86,19 +86,27 @@ impl HomePage {
         title.add_css_class("title-1");
         title.add_css_class("page-title");
         title.set_xalign(0.0);
-        content.append(&title);
+        // Title and search stay put; only what is below them scrolls, so the
+        // search field never slides under the floating Activity/Queue buttons.
+        let top = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        top.add_css_class("page-root");
+        top.set_margin_top(12);
+        top.set_margin_bottom(12);
+        top.set_margin_start(12);
+        top.set_margin_end(12);
+        top.append(&title);
 
         let pending = adw::Banner::new("");
         pending.set_button_label(Some(t("Add all to queue")));
         pending.set_revealed(false);
-        content.append(&pending);
+        top.append(&pending);
 
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some(t("Search apps and packages")));
         search.add_css_class("home-search");
         search.set_hexpand(true);
         search.set_height_request(52);
-        content.append(&search);
+        top.append(&search);
 
         // Carousel with previous/next arrows and page dots below.
         let carousel = adw::Carousel::new();
@@ -190,6 +198,7 @@ impl HomePage {
         scroller.set_hexpand(true);
         scroller.set_vexpand(true);
         scroller.set_child(Some(&content));
+        root.append(&top);
         root.append(&scroller);
 
         // Kept for the window's navigation wiring; the sidebar covers these pages.
@@ -331,12 +340,22 @@ impl HomePage {
 
     fn show_quick_results(&self, query: &str, results: Vec<PackageSummary>, ctx: &AppContext, handles: &UiHandles) {
         clear_grid(&self.quick_results);
+        // Windows programs from the Windows mode catalog first, marked as such.
+        let windows = crate::ui::windows::catalog_matches(query);
+        for row in &windows {
+            let (tile, _) = crate::ui::windows::catalog_tile(row, true, || {});
+            self.quick_results.insert(&tile, -1);
+        }
+        if results.is_empty() && !windows.is_empty() {
+            self.quick_status.set_text(&tf("Best {} of {} results", &[&windows.len(), &windows.len()]));
+            return;
+        }
         if results.is_empty() {
             self.quick_status.set_text(&tf("No results for \"{}\".", &[&query]));
             return;
         }
         let shown = results.len().min(8);
-        self.quick_status.set_text(&tf("Best {} of {} results", &[&shown, &results.len()]));
+        self.quick_status.set_text(&tf("Best {} of {} results", &[&(shown + windows.len()), &(results.len() + windows.len())]));
         for pkg in results.into_iter().take(8) {
             let queue = handles.queue.clone();
             let (ctx_details, handles_details) = (ctx.clone(), handles.clone());

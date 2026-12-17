@@ -20,7 +20,7 @@ pub struct SettingsPage {
     helper_row: adw::ComboRow,
     noconfirm_row: adw::SwitchRow,
     isolated_row: adw::SwitchRow,
-    immediate_actions_row: adw::SwitchRow,
+    pub(crate) immediate_actions_row: adw::SwitchRow,
     clear_cache: gtk::Button,
     about_btn: gtk::Button,
 }

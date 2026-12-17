@@ -84,6 +84,9 @@ pub struct QueueController {
     changed: FinishedListeners,
     /// Packages of the transaction that is running right now.
     active: Rc<RefCell<Vec<String>>>,
+    /// Turns "Start actions immediately" on through its Settings switch, so
+    /// the switch, the saved settings and the queue button agree.
+    skip_queue: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 /// Called on the main thread whenever a transaction run ends, successful or
@@ -106,7 +109,9 @@ impl QueueController {
             let active = active.clone();
             finished.borrow_mut().push(Rc::new(move || active.borrow_mut().clear()));
         }
-        Self { ctx, button, log_drawer, parent, toasts, finished, changed, active }
+        let controller = Self { ctx, button, log_drawer, parent, toasts, finished, changed, active, skip_queue: Rc::new(RefCell::new(None)) };
+        controller.sync_button();
+        controller
     }
 
     /// Lock an install/remove button while the package is queued or being worked on (no double entries).
@@ -144,7 +149,20 @@ impl QueueController {
     fn update_label(&self) {
         let len = self.ctx.queue.lock().unwrap().len();
         self.button.set_label(&tf("Queue ({})", &[&len]));
+        self.sync_button();
         self.notify_changed();
+    }
+
+    /// Without the queue (actions start at once) its button is not needed,
+    /// unless something is still waiting in it.
+    pub fn sync_button(&self) {
+        let immediate = self.ctx.settings.lock().unwrap().immediate_actions;
+        let waiting = self.ctx.queue.lock().unwrap().len() > 0;
+        self.button.set_visible(!immediate || waiting);
+    }
+
+    pub fn set_skip_queue(&self, hook: impl Fn() + 'static) {
+        *self.skip_queue.borrow_mut() = Some(Rc::new(hook));
     }
 
     fn toast(&self, message: &str) {
@@ -172,7 +190,22 @@ impl QueueController {
         let added = queue.push(action);
         drop(queue);
         self.update_label();
-        self.toast(if added { t("Added to queue") } else { t("Already in the queue") });
+        if !added {
+            self.toast(t("Already in the queue"));
+            return;
+        }
+        // The way out of the queue, right where it shows up (Benni: "keine
+        // Lust auf Warteliste?"): switch it off and start what is waiting.
+        let toast = adw::Toast::new(t("Added to queue. Rather install right away?"));
+        toast.set_button_label(Some(t("Turn off the queue")));
+        toast.set_timeout(6);
+        let controller = self.clone();
+        toast.connect_button_clicked(move |_| {
+            if let Some(hook) = controller.skip_queue.borrow().clone() { hook(); }
+            controller.sync_button();
+            controller.show_review_dialog();
+        });
+        self.toasts.add_toast(toast);
     }
 
     pub fn add_remove(&self, name: String, source: PackageSource) {
@@ -617,6 +650,18 @@ pub fn build_ui(app: &adw::Application) {
     if let Some(display) = gdk::Display::default() {
         let icon_theme = gtk::IconTheme::for_display(&display);
         icon_theme.add_search_path("assets/icons");
+        // Our own symbols, built in: written to the cache so the icon theme
+        // finds them (and recolours the symbolic ones) wherever we run from.
+        if let Some(cache) = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"))) {
+            let root = cache.join("windoesnot-store/icons");
+            let dir = root.join("hicolor/scalable/apps");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let _ = std::fs::write(dir.join("windoesnot-windows-symbolic.svg"),
+                    include_str!("../../assets/icons/hicolor/scalable/apps/windoesnot-windows-symbolic.svg"));
+                icon_theme.add_search_path(&root);
+            }
+        }
     }
     // Freedesktop name: every icon theme (e.g. Win11) supplies its own store icon.
     window.set_icon_name(Some("system-software-install"));
@@ -637,13 +682,14 @@ pub fn build_ui(app: &adw::Application) {
 
     sidebar.append(&build_nav_row("go-home-symbolic", t("Home")));
     sidebar.append(&build_nav_row("system-search-symbolic", t("Search")));
+    let windows_enabled = windows::mode_installed();
+    if windows_enabled {
+        // Right under Search (Benni, 17.12.2026), not below Settings.
+        sidebar.append(&build_nav_row("windoesnot-windows-symbolic", t("Windows apps")));
+    }
     sidebar.append(&build_nav_row("view-app-grid-symbolic", t("Installed")));
     sidebar.append(&build_nav_row("system-update-symbolic", t("Updates")));
     sidebar.append(&build_nav_row("preferences-system-symbolic", t("Settings")));
-    let windows_enabled = windows::mode_installed();
-    if windows_enabled {
-        sidebar.append(&build_nav_row("applications-other-symbolic", t("Windows apps")));
-    }
 
     let sidebar_root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     sidebar_root.add_css_class("sidebar-root");
@@ -742,7 +788,7 @@ pub fn build_ui(app: &adw::Application) {
         .build();
     split.set_sidebar(Some(&sidebar_page));
     split.set_content(Some(&content_page));
-    sidebar.select_row(sidebar.row_at_index(0).as_ref());
+    sidebar.select_row(sidebar.row_at_index(nav_visual(0)).as_ref());
 
     let toast_overlay = adw::ToastOverlay::new();
 
@@ -825,6 +871,17 @@ pub fn build_ui(app: &adw::Application) {
     });
 
 
+    {
+        let row = settings_page.immediate_actions_row.clone();
+        queue_controller.set_skip_queue(move || row.set_active(true));
+        let controller = queue_controller.clone();
+        // After the settings page has stored the new value (its handler is
+        // connected later, in bind()).
+        settings_page.immediate_actions_row.connect_active_notify(move |_| {
+            let controller = controller.clone();
+            glib::idle_add_local_once(move || controller.sync_button());
+        });
+    }
     queue_button.connect_clicked(clone!(@strong queue_controller => move |_| {
         queue_controller.show_review_dialog();
     }));
@@ -851,7 +908,7 @@ pub fn build_ui(app: &adw::Application) {
     }
     sidebar.connect_row_selected(move |_, row| {
         if let Some(row) = row {
-            let index = row.index();
+            let index = nav_logical(row.index());
             if selected_row.replace(index) == index {
                 return;
             }
@@ -878,7 +935,7 @@ pub fn build_ui(app: &adw::Application) {
     });
     // Opened from the desktop settings with --updates or --upgrade.
     if matches!(START_PAGE.get(), Some(&"updates") | Some(&"upgrade") | Some(&"windoesnot-updates")) {
-        sidebar.select_row(sidebar.row_at_index(3).as_ref());
+        sidebar.select_row(sidebar.row_at_index(nav_visual(3)).as_ref());
     }
 
     updates_page.connect_apply_all(clone!(@strong queue_controller => move |only| {
@@ -1009,7 +1066,7 @@ pub fn build_ui(app: &adw::Application) {
         search_entry_for_home.set_text(&text);
         home_entry.set_text("");
         // Through the sidebar so its highlight follows.
-        sidebar_for_home_enter.select_row(sidebar_for_home_enter.row_at_index(1).as_ref());
+        sidebar_for_home_enter.select_row(sidebar_for_home_enter.row_at_index(nav_visual(1)).as_ref());
     });
     home_page.bind(ctx.clone(), handles.clone());
 
@@ -1028,7 +1085,7 @@ pub fn build_ui(app: &adw::Application) {
     let sidebar_for_installed = sidebar.clone();
     let window_for_installed = window.clone();
     installed_action.connect_activate(move |_, _| {
-        sidebar_for_installed.select_row(sidebar_for_installed.row_at_index(2).as_ref());
+        sidebar_for_installed.select_row(sidebar_for_installed.row_at_index(nav_visual(2)).as_ref());
         window_for_installed.present();
     });
     app.add_action(&installed_action);
@@ -1038,7 +1095,7 @@ pub fn build_ui(app: &adw::Application) {
     let page_for_only = updates_page.clone();
     let window_for_only = window.clone();
     only_action.connect_activate(move |_, _| {
-        sidebar_for_only.select_row(sidebar_for_only.row_at_index(3).as_ref());
+        sidebar_for_only.select_row(sidebar_for_only.row_at_index(nav_visual(3)).as_ref());
         page_for_only.select_windoesnot();
         window_for_only.present();
     });
@@ -1050,7 +1107,7 @@ pub fn build_ui(app: &adw::Application) {
     let sidebar_for_updates = sidebar.clone();
     let window_for_updates = window.clone();
     updates_action.connect_activate(move |_, _| {
-        sidebar_for_updates.select_row(sidebar_for_updates.row_at_index(3).as_ref());
+        sidebar_for_updates.select_row(sidebar_for_updates.row_at_index(nav_visual(3)).as_ref());
         window_for_updates.present();
     });
     app.add_action(&updates_action);
@@ -1060,7 +1117,7 @@ pub fn build_ui(app: &adw::Application) {
     let window_for_upgrade = window.clone();
     let controller_for_upgrade = queue_controller.clone();
     upgrade_action.connect_activate(move |_, _| {
-        sidebar_for_upgrade.select_row(sidebar_for_upgrade.row_at_index(3).as_ref());
+        sidebar_for_upgrade.select_row(sidebar_for_upgrade.row_at_index(nav_visual(3)).as_ref());
         window_for_upgrade.present();
         // A second request (another click on the Settings' Update button) must not stack a second review dialog.
         for toplevel in gtk::Window::list_toplevels() {
@@ -1140,7 +1197,7 @@ pub fn build_ui(app: &adw::Application) {
             Ok(None) => {
                 let fallback = id.rsplit('.').next().unwrap_or(&id).replace('-', " ");
                 search.set_text(&fallback);
-                sidebar.select_row(sidebar.row_at_index(1).as_ref());
+                sidebar.select_row(sidebar.row_at_index(nav_visual(1)).as_ref());
                 ControlFlow::Break
             }
             Err(mpsc::TryRecvError::Empty) => ControlFlow::Continue,
@@ -2691,4 +2748,17 @@ mod tests {
         ));
         assert!(!is_component_abi_conflict("error: failed to prepare transaction (could not satisfy dependencies)"));
     }
+}
+
+/// The sidebar's pages by number (0 Home, 1 Search, 2 Installed, 3 Updates,
+/// 4 Settings, 5 Windows apps); Windows apps sits right under Search when
+/// Windows mode is installed, so its row moves the later ones down by one.
+fn nav_visual(logical: i32) -> i32 {
+    if !windows::mode_installed() { return logical; }
+    match logical { 5 => 2, 2..=4 => logical + 1, other => other }
+}
+
+fn nav_logical(visual: i32) -> i32 {
+    if !windows::mode_installed() { return visual; }
+    match visual { 2 => 5, 3..=5 => visual - 1, other => other }
 }

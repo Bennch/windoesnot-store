@@ -33,6 +33,85 @@ pub struct WindowsPage {
     pub root: gtk::Box,
     list: gtk::ListBox,
     install: gtk::Button,
+    catalog: gtk::Box,
+}
+
+/// The catalog Windows mode ships: programs that exist for Windows only,
+/// installed without a click (Office through the Deployment Tool, the rest
+/// through winget). Read from the file, so the page never wakes Windows.
+fn catalog_rows() -> Vec<serde_json::Value> {
+    catalog_rows_from().unwrap_or_default()
+}
+
+/// A Windows mode data file: the installed package's, else the source tree
+/// a user installation links to (~/.local/share/windoesnot/winmode/data).
+fn data_file(name: &str) -> Option<std::path::PathBuf> {
+    let user = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .map(|b| b.join("windoesnot/winmode/data").join(name));
+    std::iter::once(Some(std::path::PathBuf::from("/usr/share/windoesnot/winmode").join(name))).chain(std::iter::once(user))
+        .flatten().find(|p| p.exists())
+}
+
+fn catalog_rows_from() -> Option<Vec<serde_json::Value>> {
+    let file = std::env::var_os("WINDOESNOT_CATALOG").map(std::path::PathBuf::from)
+        .or_else(|| data_file("catalog.json"))?;
+    std::fs::read(file).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.as_array().cloned())
+}
+
+fn german() -> bool {
+    crate::desktop::language() == crate::desktop::Language::De
+}
+
+/// The licence a catalog app needs, as a short label.
+fn licence_label(licence: &str) -> &'static str {
+    match licence {
+        "free" => t("Free"),
+        "own" => t("Your own licence"),
+        _ => t("Account needed"),
+    }
+}
+
+/// The program's real icon: from the icon theme, else the file shipped
+/// with the catalog. None when there is neither; such an entry is not shown
+/// (Benni: real icons, never placeholders).
+fn catalog_icon(row: &serde_json::Value) -> Option<gtk::Widget> {
+    let name = row["icon"].as_str().unwrap_or("");
+    if !name.is_empty() {
+        if let Some(display) = gtk::gdk::Display::default() {
+            if gtk::IconTheme::for_display(&display).has_icon(name) {
+                let image = gtk::Image::from_icon_name(name);
+                image.set_pixel_size(56);
+                return Some(image.upcast());
+            }
+        }
+    }
+    let id = row["id"].as_str()?;
+    let dir = std::env::var_os("WINDOESNOT_CATALOG_ICONS").map(std::path::PathBuf::from)
+        .or_else(|| data_file("catalog-icons"))?;
+    ["svg", "png"].iter().map(|ext| dir.join(format!("{id}.{ext}"))).find(|p| p.is_file()).map(|path| {
+        let image = gtk::Image::from_file(path);
+        image.set_pixel_size(56);
+        image.upcast()
+    })
+}
+
+/// Catalog entries that can be shown: with a real icon.
+pub fn shown_catalog() -> Vec<serde_json::Value> {
+    catalog_rows().into_iter().filter(|row| catalog_icon(row).is_some()).collect()
+}
+
+/// Catalog entries matching a search: name, publisher or description.
+pub fn catalog_matches(query: &str) -> Vec<serde_json::Value> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() || !mode_installed() { return Vec::new(); }
+    shown_catalog().into_iter().filter(|row| {
+        let hay = ["id", "name", "publisher", "description_de", "description_en"].iter()
+            .map(|k| row[*k].as_str().unwrap_or("").to_lowercase()).collect::<Vec<_>>().join(" ");
+        words.iter().all(|w| hay.contains(w))
+    }).collect()
 }
 
 impl WindowsPage {
@@ -57,15 +136,14 @@ impl WindowsPage {
             let chooser = gtk::FileChooserNative::new(Some(t("Install a Windows program")),
                 None::<&gtk::Window>, gtk::FileChooserAction::Open, Some(t("Open")), Some(t("Cancel")));
             let filter = gtk::FileFilter::new();
-            filter.add_pattern("*.exe");
-            filter.add_pattern("*.msi");
+            for pattern in ["*.exe", "*.msi", "*.msix", "*.appx", "*.msixbundle", "*.appxbundle"] { filter.add_pattern(pattern); }
             chooser.add_filter(&filter);
             chooser.connect_response(move |chooser, response| {
                 if response == gtk::ResponseType::Accept {
                     if let Some(path) = chooser.file().and_then(|f| f.path()) {
-                        std::thread::spawn(move || {
-                            let _ = Command::new("windoesnot-winmode").arg("open-file").arg(path).status();
-                        });
+                        // The Windows program dialog: it knows the kind of
+                        // installer and installs without clicking where it can.
+                        let _ = Command::new("windoesnot-windows-program").arg(path).spawn();
                     }
                 }
                 chooser.destroy();
@@ -76,22 +154,47 @@ impl WindowsPage {
         let list = gtk::ListBox::new();
         list.add_css_class("package-list");
         list.set_selection_mode(gtk::SelectionMode::None);
+        // One scrolling page: the catalog first, then what is installed.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let catalog = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.append(&catalog);
+        let installed_title = gtk::Label::new(Some(t("Installed in Windows mode")));
+        installed_title.add_css_class("title-4");
+        installed_title.set_xalign(0.0);
+        installed_title.set_margin_top(12);
+        content.append(&installed_title);
+        content.append(&list);
         let scroller = gtk::ScrolledWindow::new();
         scroller.add_css_class("content-scroller");
         scroller.set_vexpand(true);
-        scroller.set_child(Some(&list));
+        scroller.set_child(Some(&content));
         root.append(&scroller);
-        Self { root, list, install: install_button }
+        let installed_title_weak = installed_title.downgrade();
+        let page = Self { root, list, install: install_button, catalog };
+        page.install.connect_notify_local(Some("visible"), move |button, _| {
+            if let Some(title) = installed_title_weak.upgrade() { title.set_visible(button.is_visible()); }
+        });
+        page
     }
 
     pub fn refresh(&self) {
         while let Some(row) = self.list.first_child() { self.list.remove(&row); }
+        while let Some(child) = self.catalog.first_child() { self.catalog.remove(&child); }
         let ready = mode_ready();
         self.install.set_visible(ready);
         if !ready {
-            self.list.append(&not_set_up());
+            // What Windows mode would bring, greyed out below the way to set it up.
+            self.catalog.append(&not_set_up());
+            self.build_catalog(false);
             return;
         }
+        self.build_catalog(true);
+        self.fill_list();
+    }
+
+    /// The installed Windows programs, below the catalog.
+    fn fill_list(&self) {
+        while let Some(row) = self.list.first_child() { self.list.remove(&row); }
         let mut apps = call(&["apps"]).and_then(|v| v["apps"].as_array().cloned()).unwrap_or_default();
         if apps.is_empty() {
             self.list.append(&gtk::Label::new(Some(t("No Windows apps found"))));
@@ -166,6 +269,205 @@ impl WindowsPage {
             self.list.append(&row);
         }
     }
+}
+
+impl WindowsPage {
+    fn build_catalog(&self, ready: bool) {
+        let rows = shown_catalog();
+        if rows.is_empty() { return; }
+        let shown = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        shown.set_sensitive(ready);
+        self.catalog.append(&shown);
+        let catalog = shown;
+        let title = gtk::Label::new(Some(t("For Windows")));
+        title.add_css_class("title-4");
+        title.set_xalign(0.0);
+        let intro = gtk::Label::new(Some(t("Programs that exist for Windows only. Windows mode installs them without a single click.")));
+        intro.add_css_class("dim-label");
+        intro.set_xalign(0.0);
+        intro.set_wrap(true);
+        catalog.append(&title);
+        catalog.append(&intro);
+        let mut buttons: Vec<(String, gtk::Button)> = Vec::new();
+        for (heading, office) in [(t("Microsoft Office"), true), (t("More programs"), false)] {
+            let group: Vec<&serde_json::Value> = rows.iter().filter(|r| (r["category"] == "office") == office).collect();
+            if group.is_empty() { continue; }
+            let label = gtk::Label::new(Some(heading));
+            label.add_css_class("heading");
+            label.set_xalign(0.0);
+            label.set_margin_top(6);
+            catalog.append(&label);
+            let grid = crate::ui::widgets::card::tile_grid();
+            for row in group {
+                let page = self.clone();
+                let (tile, button) = catalog_tile(row, false, move || page.refresh_installed_list());
+                if let Some(id) = row["id"].as_str() { buttons.push((id.to_owned(), button)); }
+                grid.insert(&tile, -1);
+            }
+            catalog.append(&grid);
+        }
+        // Which ones are installed: only asked when Windows runs anyway, as
+        // asking wakes it.
+        if !ready { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let running = call(&["status"]).is_some_and(|v| v["state"] == "running");
+            let _ = tx.send(if running { call(&["catalog"]) } else { None });
+        });
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(300), move || match rx.try_recv() {
+            Ok(Some(answer)) => {
+                if answer["status_available"] == true {
+                    let installed: Vec<String> = answer["apps"].as_array().into_iter().flatten()
+                        .filter(|a| a["installed"] == true)
+                        .filter_map(|a| a["id"].as_str().map(str::to_owned)).collect();
+                    for (id, button) in &buttons {
+                        if installed.contains(id) { show_installed(button); }
+                    }
+                }
+                gtk::glib::ControlFlow::Break
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+        });
+    }
+
+    /// The installed list only, so the catalog keeps its state.
+    fn refresh_installed_list(&self) {
+        self.fill_list();
+    }
+}
+
+/// A catalog tile: real icon, name, what it is for, publisher and licence;
+/// `hint` adds "Windows program" (in search, among Linux apps).
+pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bool, on_installed: F) -> (gtk::Box, gtk::Button) {
+    let id = row["id"].as_str().unwrap_or("").to_owned();
+    let name = row["name"].as_str().unwrap_or(&id).to_owned();
+    let tile = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    tile.add_css_class("card");
+    tile.add_css_class("package-card");
+    tile.set_hexpand(true);
+    let icon = catalog_icon(row).unwrap_or_else(|| gtk::Image::new().upcast());
+    icon.set_valign(gtk::Align::Center);
+    tile.append(&icon);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    let title = gtk::Label::new(Some(&name));
+    title.add_css_class("title-4");
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_width_chars(1);
+    title.set_max_width_chars(18);
+    title.set_tooltip_text(Some(&name));
+    let description = row[if german() { "description_de" } else { "description_en" }].as_str().unwrap_or("");
+    let summary = gtk::Label::new(Some(description));
+    summary.add_css_class("dim-label");
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.set_lines(2);
+    summary.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    summary.set_width_chars(1);
+    summary.set_max_width_chars(22);
+    let meta = gtk::Label::new(Some(&format!("{} · {}", row["publisher"].as_str().unwrap_or(""), licence_label(row["licence"].as_str().unwrap_or("")))));
+    meta.add_css_class("caption");
+    meta.add_css_class("dim-label");
+    meta.set_xalign(0.0);
+    text.append(&title);
+    text.append(&summary);
+    text.append(&meta);
+    if hint {
+        let badge = gtk::Label::new(Some(t("Windows program · runs in Windows mode")));
+        badge.add_css_class("pill");
+        badge.set_halign(gtk::Align::Start);
+        text.append(&badge);
+    }
+    tile.append(&text);
+    // Where it comes from, when there is a choice (Office: the Deployment
+    // Tool or Microsoft's installation image), as packages offer Flatpak or
+    // the repositories.
+    let sources: Vec<String> = row["sources"].as_array().into_iter().flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let picker = (sources.len() > 1).then(|| {
+        let labels: Vec<&str> = sources.iter().map(|s| source_label(s)).collect();
+        let dropdown = gtk::DropDown::from_strings(&labels);
+        dropdown.set_valign(gtk::Align::Center);
+        dropdown.set_tooltip_text(Some(t("Where it is installed from")));
+        dropdown
+    });
+    let button = gtk::Button::with_label(t("Install"));
+    button.add_css_class("suggested-action");
+    button.set_valign(gtk::Align::Center);
+    let picker_for_click = picker.clone();
+    button.connect_clicked(move |button| {
+        let source = picker_for_click.as_ref().and_then(|d| sources.get(d.selected() as usize).cloned());
+        if let Some(d) = &picker_for_click { d.set_sensitive(false); }
+        // Office downloads for several minutes: the button shows it is
+        // busy and the page follows when Windows mode answers.
+        button.set_sensitive(false);
+        let spinner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let spin = gtk::Spinner::new();
+        spin.start();
+        spinner.append(&spin);
+        spinner.append(&gtk::Label::new(Some(t("Installing …"))));
+        button.set_child(Some(&spinner));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = id.clone();
+        std::thread::spawn(move || {
+            let mut command = Command::new("windoesnot-winmode");
+            command.args(["install-catalog", &id]);
+            if let Some(source) = &source { command.args(["--source", source]); }
+            let output = command.output().ok();
+            // It prints a start and a result object; the last one counts.
+            let last = output.and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|text| text.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()));
+            let _ = tx.send(last);
+        });
+        let button = button.clone();
+        let picker = picker_for_click.clone();
+        let on_installed = on_installed.clone();
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), move || match rx.try_recv() {
+            Ok(answer) => {
+                if answer.as_ref().is_some_and(|a| a["ok"] == true) {
+                    show_installed(&button);
+                    on_installed();
+                } else {
+                    button.set_label(t("Try again"));
+                    button.set_sensitive(true);
+                    if let Some(d) = &picker { d.set_sensitive(true); }
+                    let reason = answer.as_ref().and_then(|a| a["error"].as_str()).unwrap_or("");
+                    button.set_tooltip_text(Some(if reason.is_empty() { t("The installation didn't finish.") } else { reason }));
+                }
+                gtk::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+            Err(_) => gtk::glib::ControlFlow::Break,
+        });
+    });
+    if let Some(picker) = &picker { tile.append(picker); }
+    tile.append(&button);
+    (tile, button)
+}
+
+
+fn source_label(source: &str) -> &'static str {
+    match source {
+        "odt" => t("Deployment Tool"),
+        "img" => t("Installation image"),
+        "winget" => t("winget"),
+        _ => t("Other source"),
+    }
+}
+
+fn show_installed(button: &gtk::Button) {
+    // The source choice next to it no longer matters.
+    if let Some(picker) = button.prev_sibling().and_downcast::<gtk::DropDown>() { picker.set_visible(false); }
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+    content.append(&gtk::Label::new(Some(t("Installed"))));
+    button.set_child(Some(&content));
+    button.remove_css_class("suggested-action");
+    button.set_sensitive(false);
 }
 
 /// Before setup: what the page is for, and the way to Settings, Windows mode.
