@@ -30,7 +30,12 @@ impl AuroraApp {
 
         app.connect_command_line(|app, command_line| {
             let args = command_line.arguments();
-            if args.len() == 3 && args[1] == "--open-desktop" {
+            if args.len() == 3 && args[1] == "--app" {
+                let id = args[2].to_string_lossy();
+                app.activate();
+                app.activate_action("open-app", Some(&id.to_string().to_variant()));
+                0
+            } else if args.len() == 3 && args[1] == "--open-desktop" {
                 let path = args[2].to_string_lossy();
                 app.activate();
                 app.activate_action("open-desktop", Some(&path.to_string().to_variant()));
@@ -56,7 +61,7 @@ impl AuroraApp {
                 app.activate();
                 0
             } else {
-                eprintln!("Usage: windoesnot-store [--open-desktop /path/to/app.desktop | --installed | --updates | --upgrade]");
+                eprintln!("Usage: windoesnot-store [--app <id> | --open-desktop /path/to/app.desktop | --installed | --updates | --upgrade]");
                 2
             }
         });

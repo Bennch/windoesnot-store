@@ -1108,6 +1108,47 @@ pub fn build_ui(app: &adw::Application) {
     });
     app.add_action(&open_action);
 
+    // App Bridge can request a Store detail page in a fresh or running Store.
+    let app_action = gio::SimpleAction::new("open-app", Some(&String::static_variant_type()));
+    let app_ctx = ctx.clone();
+    let app_handles = handles.clone();
+    let app_main_page = main_page.clone();
+    let app_sidebar = sidebar.clone();
+    let app_search = search_page.entry.clone();
+    app_action.connect_activate(move |_, parameter| {
+        let Some(id) = parameter.and_then(|value| value.str()).map(str::to_owned) else { return };
+        let ctx = app_ctx.clone();
+        let handles = app_handles.clone();
+        let main_page = app_main_page.clone();
+        let sidebar = app_sidebar.clone();
+        let search = app_search.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker_ctx = ctx.clone();
+        let worker_id = id.clone();
+        std::thread::spawn(move || {
+            let results = search_all(&worker_ctx, &worker_id);
+            let exact = results.into_iter().find(|item| item.name.eq_ignore_ascii_case(&worker_id));
+            let _ = tx.send(exact);
+        });
+        glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
+            Ok(Some(summary)) => {
+                let flatpak_id = (summary.source == PackageSource::Flatpak).then(|| id.clone());
+                let _ = handles.nav_view.pop_to_page(&main_page);
+                details::show_details(&ctx, &handles, summary, flatpak_id);
+                ControlFlow::Break
+            }
+            Ok(None) => {
+                let fallback = id.rsplit('.').next().unwrap_or(&id).replace('-', " ");
+                search.set_text(&fallback);
+                sidebar.select_row(sidebar.row_at_index(1).as_ref());
+                ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => ControlFlow::Break,
+        });
+    });
+    app.add_action(&app_action);
+
     // The initial "home" selection happens before the stack's focus handler
     // is connected, so it needs its own first-window focus.
     if START_PAGE.get().is_none() {

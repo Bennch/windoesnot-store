@@ -33,6 +33,11 @@ fn main() {
         println!("{}", serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()));
         return;
     }
+    let open_app = args.get(1).is_some_and(|arg| arg == "--app");
+    if open_app && (args.len() != 3 || args[2].is_empty()) {
+        eprintln!("Usage: windoesnot-store --app <Flatpak ID or package name>");
+        std::process::exit(2);
+    }
     if args.iter().any(|arg| arg == "--windoesnot-updates") {
         ui::START_PAGE.set("windoesnot-updates").ok();
     } else if args.iter().any(|arg| arg == "--upgrade") {
@@ -50,5 +55,5 @@ fn main() {
     let show_installed = args.len() == 2 && args[1] == "--installed";
     let show_windoesnot = args.len() == 2 && args[1] == "--windoesnot-updates";
     let show_updates = args.len() == 2 && (args[1] == "--updates" || args[1] == "--upgrade");
-    app.run(open_desktop || show_installed || show_windoesnot || show_updates);
+    app.run(open_app || open_desktop || show_installed || show_windoesnot || show_updates);
 }
