@@ -40,7 +40,14 @@ pub struct WindowsPage {
 /// installed without a click (Office through the Deployment Tool, the rest
 /// through winget). Read from the file, so the page never wakes Windows.
 fn catalog_rows() -> Vec<serde_json::Value> {
-    catalog_rows_from().unwrap_or_default()
+    let mut rows = catalog_rows_from().unwrap_or_default();
+    let webapp = serde_json::json!({"id":"edgepresso","name":"Edgepresso","publisher":"Edgepresso",
+        "description_de":"Trading-Strategien testen, Trades dokumentieren und mit MT5 live handeln",
+        "description_en":"Backtest trading strategies, keep a trade journal and trade live with MT5",
+        "source":"webapp","url":"https://edgepresso.trade/","licence":"account","category":"finance"});
+    let position = rows.iter().position(|row| row["id"] == "metatrader-5").map_or(rows.len(), |i| i + 1);
+    rows.insert(position, webapp);
+    rows
 }
 
 /// A Windows mode data file: the installed package's, else the source tree
@@ -78,6 +85,13 @@ fn licence_label(licence: &str) -> &'static str {
 /// with the catalog. None when there is neither; such an entry is not shown
 /// (Benni: real icons, never placeholders).
 fn catalog_icon(row: &serde_json::Value) -> Option<gtk::Widget> {
+    if row["id"] == "edgepresso" {
+        let bytes = gtk::glib::Bytes::from_static(include_bytes!("../../assets/edgepresso.png"));
+        let texture = gtk::gdk::Texture::from_bytes(&bytes).ok()?;
+        let image = gtk::Image::from_paintable(Some(&texture));
+        image.set_pixel_size(56);
+        return Some(image.upcast());
+    }
     let name = row["icon"].as_str().unwrap_or("");
     if !name.is_empty() {
         if let Some(display) = gtk::gdk::Display::default() {
@@ -276,7 +290,6 @@ impl WindowsPage {
         let rows = shown_catalog();
         if rows.is_empty() { return; }
         let shown = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        shown.set_sensitive(ready);
         self.catalog.append(&shown);
         let catalog = shown;
         let title = gtk::Label::new(Some(t("For Windows")));
@@ -305,6 +318,8 @@ impl WindowsPage {
             for row in group {
                 let page = self.clone();
                 let (tile, button) = catalog_tile(row, false, move || page.refresh_installed_list());
+                if !ready && row["source"] != "webapp" { tile.set_sensitive(false); }
+                if row["source"] == "webapp" && webapp_installed() { show_installed(&button); }
                 if let Some(id) = row["id"].as_str() { buttons.push((id.to_owned(), button)); }
                 grid.insert(&tile, -1);
                 tiles.push((row["version"].as_str().unwrap_or("").to_owned(), tile));
@@ -370,6 +385,7 @@ impl WindowsPage {
 /// `hint` adds "Windows program" (in search, among Linux apps).
 pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bool, on_installed: F) -> (gtk::Box, gtk::Button) {
     let id = row["id"].as_str().unwrap_or("").to_owned();
+    let is_webapp = row["source"] == "webapp";
     let name = row["name"].as_str().unwrap_or(&id).to_owned();
     let tile = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     tile.add_css_class("card");
@@ -405,8 +421,8 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
     text.append(&title);
     text.append(&summary);
     text.append(&meta);
-    if hint {
-        let badge = gtk::Label::new(Some(t("Windows program · runs in Windows mode")));
+    if hint || is_webapp {
+        let badge = gtk::Label::new(Some(if is_webapp { t("Web app") } else { t("Windows program · runs in Windows mode") }));
         badge.add_css_class("pill");
         badge.set_halign(gtk::Align::Start);
         text.append(&badge);
@@ -443,13 +459,21 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
         let (tx, rx) = std::sync::mpsc::channel();
         let id = id.clone();
         std::thread::spawn(move || {
-            let mut command = Command::new("windoesnot-winmode");
-            command.args(["install-catalog", &id]);
-            if let Some(source) = &source { command.args(["--source", source]); }
+            let mut command = if is_webapp { Command::new("windoesnot-webapp") } else { Command::new("windoesnot-winmode") };
+            if is_webapp {
+                command.args(["--create", "--name", "Edgepresso", "https://edgepresso.trade/"]);
+            } else {
+                command.args(["install-catalog", &id]);
+                if let Some(source) = &source { command.args(["--source", source]); }
+            }
             let output = command.output().ok();
-            // It prints a start and a result object; the last one counts.
-            let last = output.and_then(|o| String::from_utf8(o.stdout).ok())
-                .and_then(|text| text.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()));
+            let last = if is_webapp {
+                output.map(|o| serde_json::json!({"ok":o.status.success()}))
+            } else {
+                // It prints a start and a result object; the last one counts.
+                output.and_then(|o| String::from_utf8(o.stdout).ok())
+                    .and_then(|text| text.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()))
+            };
             let _ = tx.send(last);
         });
         let button = button.clone();
@@ -482,6 +506,11 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
     }
     tile.append(&button);
     (tile, button)
+}
+
+fn webapp_installed() -> bool {
+    std::env::var_os("HOME").is_some_and(|home| std::path::PathBuf::from(home)
+        .join(".local/share/applications/windoesnot-webapp-my-edgepresso.desktop").is_file())
 }
 
 

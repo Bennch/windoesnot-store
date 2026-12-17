@@ -29,6 +29,7 @@ const DE: &[(&str, &str)] = &[
     ("No Windows apps found", "Keine Windows-Programme gefunden"),
     ("Installed in Windows mode", "Im Windows-Modus installiert"),
     ("For Windows", "Für Windows"),
+    ("Web app", "Web-App"),
     ("Office version", "Office-Version"),
     ("Added to queue. Rather install right away?", "Zur Warteschlange hinzugefügt. Lieber sofort installieren?"),
     ("Turn off the queue", "Warteschlange abschalten"),
