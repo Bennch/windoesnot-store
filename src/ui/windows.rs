@@ -548,8 +548,6 @@ impl WindowsPage {
                 pill.set_valign(gtk::Align::Center);
                 row.append(&pill);
             }
-            let details = gtk::Button::with_label(t("Details"));
-            details.set_valign(gtk::Align::Center);
             let data = item.row.clone();
             let curated = item.curated;
             let open = move |widget: &gtk::Widget| {
@@ -557,9 +555,10 @@ impl WindowsPage {
                     show_windows_details(&nav, data.clone(), curated);
                 }
             };
-            let open_button = open.clone();
-            details.connect_clicked(move |button| open_button(button.upcast_ref()));
-            row.append(&details);
+            let chevron = gtk::Image::from_icon_name("go-next-symbolic");
+            chevron.add_css_class("dim-label");
+            chevron.set_valign(gtk::Align::Center);
+            row.append(&chevron);
             let click = gtk::GestureClick::new();
             click.connect_released(move |gesture, _, _, _| {
                 open(&gesture.widget());
@@ -797,15 +796,24 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
         text.append(&badge);
     }
     tile.append(&text);
-    let details = gtk::Button::with_label(t("Details"));
-    details.set_valign(gtk::Align::Center);
+    // Like the Linux cards: a click anywhere on the tile opens the details,
+    // except on its own controls (install button, source choice).
     let detail_row = row.clone();
-    details.connect_clicked(move |button| {
-        if let Some(nav) = button.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
+    let click = gtk::GestureClick::new();
+    let tile_weak = tile.downgrade();
+    click.connect_released(move |_, _, x, y| {
+        let Some(tile) = tile_weak.upgrade() else { return };
+        let tile_widget = tile.clone().upcast::<gtk::Widget>();
+        let on_control = std::iter::successors(tile.pick(x, y, gtk::PickFlags::DEFAULT), |w| w.parent())
+            .take_while(|w| *w != tile_widget)
+            .any(|w| w.is::<gtk::Button>() || w.is::<gtk::DropDown>() || w.is::<gtk::CheckButton>());
+        if on_control { return; }
+        if let Some(nav) = tile.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
             show_windows_details(&nav, detail_row.clone(), true);
         }
     });
-    tile.append(&details);
+    tile.add_controller(click);
+    tile.set_cursor_from_name(Some("pointer"));
     // Where it comes from, when there is a choice (Office: the Deployment
     // Tool or Microsoft's installation image), as packages offer Flatpak or
     // the repositories.
