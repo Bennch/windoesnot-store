@@ -2449,13 +2449,15 @@ fn themed_css(theme: ThemeMode) -> String {
         .package-card:hover {
             background-color: $ROW_HOVER_BG$;
         }
-        .package-card .selection-check { opacity: 0; }
-        .package-row-inner .selection-check { opacity: 0; }
+        .package-card .selection-check,
+        .package-row-inner .selection-check { opacity: 0; transition: opacity 120ms ease-out; }
         .package-card:hover .selection-check,
         .package-card.selection-mode .selection-check,
         .package-row-inner:hover .selection-check,
         .package-row-inner.selection-mode .selection-check { opacity: 1; }
-        .package-card.selected-card { border-color: #fe6f2d; }
+        .package-card.selected-card,
+        .package-row-inner.selected-card { border-color: @accent_bg_color; background-color: alpha(@accent_bg_color, 0.10); }
+        .selection-count { font-weight: 700; margin: 0 6px; }
         .selection-bar {
             background: $CARD_FROM$;
             border: 1px solid $CARD_BORDER$;

@@ -93,6 +93,7 @@ impl Selection {
         bar.set_valign(gtk::Align::End);
         bar.set_margin_bottom(20);
         let count = gtk::Label::new(None);
+        count.add_css_class("selection-count");
         let install = gtk::Button::with_label(t("Install selected"));
         install.add_css_class("suggested-action");
         let remove = gtk::Button::with_label(t("Remove selected"));

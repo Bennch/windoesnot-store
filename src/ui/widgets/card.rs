@@ -118,10 +118,15 @@ where
     let (tile, action) = (root.downgrade(), button.downgrade());
     gesture.connect_pressed(move |_, _, x, y| {
         let (Some(tile), Some(action)) = (tile.upgrade(), action.upgrade()) else { return };
-        let on_button = tile
-            .pick(x, y, gtk::PickFlags::DEFAULT)
-            .is_some_and(|target| target == action.clone().upcast::<gtk::Widget>() || target.is_ancestor(&action));
-        if !on_button {
+        let target = tile.pick(x, y, gtk::PickFlags::DEFAULT);
+        let on_button = target
+            .as_ref()
+            .is_some_and(|target| *target == action.clone().upcast::<gtk::Widget>() || target.is_ancestor(&action));
+        // The selection tick sits on the card too: ticking it must not open the details.
+        let on_check = std::iter::successors(target, |w| w.parent())
+            .take_while(|w| *w != tile.clone().upcast::<gtk::Widget>())
+            .any(|w| w.has_css_class("selection-check"));
+        if !on_button && !on_check {
             (details_fn.as_ref())();
         }
     });
