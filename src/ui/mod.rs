@@ -36,6 +36,7 @@ pub mod home;
 pub mod home_data;
 pub mod installed;
 pub mod search;
+pub mod selection;
 pub mod settings;
 pub mod updates;
 pub mod windows;
@@ -70,6 +71,7 @@ pub struct UiHandles {
     pub log_drawer: widgets::log_drawer::LogDrawer,
     pub queue: QueueController,
     pub toasts: adw::ToastOverlay,
+    pub selection: selection::Selection,
 }
 
 #[derive(Clone)]
@@ -229,6 +231,76 @@ impl QueueController {
                 ControlFlow::Break
             }
         });
+    }
+
+    /// Stage a group together. Native removals are previewed before any action
+    /// is queued; -Rn then keeps dependencies and unrelated Flatpak apps safe.
+    pub fn add_selected(&self, packages: Vec<PackageSummary>, remove: bool) {
+        let actions: Vec<_> = packages.into_iter().filter(|pkg| pkg.installed == remove).map(|pkg| TransactionAction {
+            name: pkg.name, source: pkg.source,
+            kind: if remove { ActionKind::Remove } else { ActionKind::Install },
+            origin: if remove && matches!(pkg.source, PackageSource::Repo | PackageSource::Aur) {
+                Some(crate::core::transactions::KEEP_DEPENDENCIES.to_string())
+            } else { pkg.origin },
+        }).collect();
+        if actions.is_empty() { return; }
+        if remove {
+            let (tx, rx) = mpsc::channel();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let installed = ctx.installed_apps();
+                let mut actions = actions;
+                for action in &mut actions {
+                    if let Some(actual) = installed.find(&action.name, None).first() {
+                        action.name = actual.name.clone();
+                        action.source = actual.source;
+                        action.origin = matches!(actual.source, PackageSource::Repo | PackageSource::Aur)
+                            .then(|| crate::core::transactions::KEEP_DEPENDENCIES.to_string());
+                    }
+                }
+                let names: Vec<_> = actions.iter().filter(|a| matches!(a.source, PackageSource::Repo | PackageSource::Aur)).map(|a| a.name.clone()).collect();
+                let previews: Vec<_> = names.iter().map(|name| (name.clone(), crate::core::removal::removal_preview(name))).collect();
+                let _ = tx.send((actions, previews));
+            });
+            let controller = self.clone();
+            glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
+                Ok((actions, previews)) => {
+                    let extras: Vec<_> = previews.iter().filter(|(_, p)| !p.extras.is_empty()).map(|(name, p)| format!("{}: {}", name, p.extras.join(", "))).collect();
+                    if extras.is_empty() { controller.stage_selected(actions.clone()); }
+                    else {
+                        let body = format!("{}\n\n{}", t("Removing these programs would also remove:"), extras.join("\n"));
+                        let dialog = adw::MessageDialog::new(Some(&controller.parent), Some(t("Remove more than these programs?")), Some(&body));
+                        dialog.add_response("cancel", t("Cancel"));
+                        dialog.add_response("only", t("Only remove selected programs"));
+                        dialog.set_response_appearance("only", adw::ResponseAppearance::Destructive);
+                        dialog.set_default_response(Some("cancel"));
+                        dialog.set_close_response("cancel");
+                        let controller = controller.clone();
+                        let confirmed_actions = actions.clone();
+                        dialog.connect_response(None, move |_, response| {
+                            if response == "only" { controller.stage_selected(confirmed_actions.clone()); }
+                        });
+                        dialog.present();
+                    }
+                    ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => ControlFlow::Continue,
+                Err(_) => { controller.toast(t("Removal preview failed")); ControlFlow::Break }
+            });
+        } else { self.stage_selected(actions); }
+    }
+
+    fn stage_selected(&self, actions: Vec<TransactionAction>) {
+        let immediate = self.ctx.settings.lock().unwrap().immediate_actions;
+        if immediate {
+            self.show_review_dialog_for(Some(TransactionQueue { actions }));
+        } else {
+            let mut queue = self.ctx.queue.lock().unwrap();
+            for action in actions { queue.push(action); }
+            drop(queue);
+            self.update_label();
+            self.toast(t("Added to queue"));
+        }
     }
 
     fn confirm_removal(&self, name: String, source: PackageSource, preview: crate::core::removal::RemovalPreview) {
@@ -799,12 +871,16 @@ pub fn build_ui(app: &adw::Application) {
         window.clone(),
         toast_overlay.clone(),
     );
+    let selection = selection::Selection::new();
+    let selection_after_run = selection.clone();
+    queue_controller.connect_finished(move || selection_after_run.clear());
 
     let handles = UiHandles {
         nav_view: nav_view.clone(),
         log_drawer: log_drawer.clone(),
         queue: queue_controller.clone(),
         toasts: toast_overlay.clone(),
+        selection: selection.clone(),
     };
 
     let toolbar_view = adw::ToolbarView::new();
@@ -828,6 +904,8 @@ pub fn build_ui(app: &adw::Application) {
     content_overlay.set_measure_overlay(&log_widget, false);
     // Keep both controls reachable on detail pages and above the expanded log panel.
     content_overlay.add_overlay(&header_actions);
+    let selection_bar = selection.bar(queue_controller.clone());
+    content_overlay.add_overlay(&selection_bar);
 
     toast_overlay.set_child(Some(&content_overlay));
     toast_overlay.set_hexpand(true);
@@ -2370,6 +2448,20 @@ fn themed_css(theme: ThemeMode) -> String {
         }
         .package-card:hover {
             background-color: $ROW_HOVER_BG$;
+        }
+        .package-card .selection-check { opacity: 0; }
+        .package-row-inner .selection-check { opacity: 0; }
+        .package-card:hover .selection-check,
+        .package-card.selection-mode .selection-check,
+        .package-row-inner:hover .selection-check,
+        .package-row-inner.selection-mode .selection-check { opacity: 1; }
+        .package-card.selected-card { border-color: #fe6f2d; }
+        .selection-bar {
+            background: $CARD_FROM$;
+            border: 1px solid $CARD_BORDER$;
+            border-radius: 12px;
+            padding: 8px 12px;
+            box-shadow: 0 6px 20px alpha(black, 0.25);
         }
         .table-header {
             padding: 6px 12px;

@@ -278,6 +278,7 @@ fn build_row(pkg: PackageSummary, handles: &UiHandles, ctx: &AppContext) -> gtk:
     content.append(&actions);
 
     row.set_child(Some(&content));
+    handles.selection.attach(&content, &remove_btn, pkg.clone());
 
     let queue = handles.queue.clone();
     let pkg_name = pkg.name.clone();

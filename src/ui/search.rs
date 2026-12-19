@@ -297,6 +297,10 @@ impl SearchPage {
                     );
                 },
             );
+            // The action button is the last child of the package card.
+            if let Some(button) = row.last_child().and_then(|w| w.downcast::<gtk::Button>().ok()) {
+                handles.selection.attach(&row, &button, pkg.clone());
+            }
             self.results.insert(&row, -1);
         }
     }

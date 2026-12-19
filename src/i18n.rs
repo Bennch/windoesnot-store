@@ -3,6 +3,15 @@
 use crate::desktop::{language, Language};
 
 const DE: &[(&str, &str)] = &[
+    ("Select app", "App auswählen"),
+    ("{} selected", "{} ausgewählt"),
+    ("Install selected", "Installieren"),
+    ("Remove selected", "Entfernen"),
+    ("Clear selection", "Auswahl aufheben"),
+    ("Removing these programs would also remove:", "Beim Entfernen dieser Programme würden außerdem entfernt:"),
+    ("Remove more than these programs?", "Mehr als diese Programme entfernen?"),
+    ("Only remove selected programs", "Nur ausgewählte Programme entfernen"),
+    ("Removal preview failed", "Entfernungsvorschau fehlgeschlagen"),
     ("Update waits for matching desktop components", "Update wartet auf passende Desktop-Komponenten"),
     ("{} {} does not yet match the WinDoesNot window bars. We will publish a matching version soon.", "{} {} passt noch nicht zu den Fensterleisten von WinDoesNot. Wir veröffentlichen bald eine passende Version."),
     ("{} {} does not yet match the WinDoesNot desktop components. We will publish a matching version soon.", "{} {} passt noch nicht zu den Desktop-Komponenten von WinDoesNot. Wir veröffentlichen bald eine passende Version."),

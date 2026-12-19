@@ -18,6 +18,13 @@ use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card;
 use crate::ui::{AppContext, UiHandles};
 
+fn selection_summary(name: &str, summary: &str, source: PackageSource, origin: Option<&str>, button: &gtk::Button) -> PackageSummary {
+    PackageSummary {
+        name: name.to_string(), summary: summary.to_string(), version: String::new(),
+        source, installed: !button.is_sensitive(), origin: origin.map(str::to_string), installed_via: None,
+    }
+}
+
 /// Home page in the style of Bazaar/GNOME Software: banner carousel, category
 /// tiles and curated picks.
 #[derive(Clone)]
@@ -379,6 +386,7 @@ impl HomePage {
             if pkg.installed {
                 card::mark_installed(&button, pkg.installed_via.or(Some(pkg.source)));
             }
+            handles.selection.attach(&tile, &button, pkg);
             self.quick_results.insert(&tile, -1);
         }
     }
@@ -555,6 +563,7 @@ impl HomePage {
             if let Some(installed) = self.installed.borrow().as_ref() {
                 card::mark_installed(&button, installed.find(package, None).first().map(|i| i.source));
             }
+            handles.selection.attach(&tile, &button, selection_summary(package, summary, PackageSource::Repo, None, &button));
             self.native.insert(&tile, -1);
         }
         let any = !apps.is_empty();
@@ -605,6 +614,7 @@ impl HomePage {
             if let Some(installed) = self.installed.borrow().as_ref() {
                 card::mark_installed(&button, installed.find(&hit.id, Some(&hit.id)).first().map(|i| i.source));
             }
+            handles.selection.attach(&tile, &button, selection_summary(&hit.id, &hit.summary, PackageSource::Flatpak, Some("flathub"), &button));
             self.flatpak_buttons.borrow_mut().push((hit.id.clone(), button));
             grid.insert(&tile, -1);
         }
@@ -673,6 +683,11 @@ impl HomePage {
         if let Some(installed) = self.installed.borrow().as_ref() {
             card::mark_installed(&button, installed_via(installed, app));
         }
+        let installed_source = self.installed.borrow().as_ref().and_then(|installed| installed_via(installed, app));
+        let selected_name = if installed_source == Some(PackageSource::Flatpak) { app.flathub } else { app.package };
+        let mut selected = selection_summary(selected_name, app.summary(), PackageSource::Repo, None, &button);
+        selected.installed_via = installed_source;
+        handles.selection.attach(&tile, &button, selected);
         self.buttons.borrow_mut().push((app, button));
         tile
     }
