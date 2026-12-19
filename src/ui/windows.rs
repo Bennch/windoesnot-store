@@ -1,5 +1,8 @@
 //! Windows mode apps use the same list and page styling as installed packages.
 use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 use gtk::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
@@ -34,6 +37,78 @@ pub struct WindowsPage {
     list: gtk::ListBox,
     install: gtk::Button,
     catalog: gtk::Box,
+    search: gtk::SearchEntry,
+    results: gtk::Box,
+}
+
+fn index_path() -> Option<PathBuf> {
+    std::env::var_os("WINDOESNOT_WINGET_INDEX").map(PathBuf::from)
+        .or_else(|| data_file("winget-index.json"))
+}
+
+fn load_index(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn index_rows() -> &'static [serde_json::Value] {
+    static INDEX: OnceLock<Vec<serde_json::Value>> = OnceLock::new();
+    INDEX.get_or_init(|| index_path().map_or_else(Vec::new, |path| load_index(&path)))
+}
+
+#[derive(Clone)]
+struct Match { row: serde_json::Value, curated: bool }
+
+fn search_rows(curated: &[serde_json::Value], index: &[serde_json::Value], query: &str) -> Vec<Match> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() { return Vec::new(); }
+    let matches = |row: &serde_json::Value| {
+        let hay = ["id", "wingetId", "name", "publisher", "description_de", "description_en", "tags"]
+            .iter().map(|key| row[*key].to_string().to_lowercase()).collect::<Vec<_>>().join(" ");
+        words.iter().all(|word| hay.contains(word))
+    };
+    let mut result: Vec<Match> = curated.iter().filter(|row| matches(row))
+        .map(|row| Match { row: row.clone(), curated: true }).collect();
+    let curated_ids: std::collections::HashSet<&str> = curated.iter().filter_map(|row| row["wingetId"].as_str()).collect();
+    result.extend(index.iter().filter(|row| matches(row) && !curated_ids.contains(row["id"].as_str().unwrap_or("")))
+        .map(|row| Match { row: row.clone(), curated: false }));
+    result
+}
+
+fn manifest_cache(id: &str) -> Option<PathBuf> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')) { return None; }
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("windoesnot-store/winget").join(format!("{id}.yaml")))
+}
+
+fn parse_manifest(text: &str) -> Option<serde_json::Value> {
+    let yaml: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
+    let json = serde_json::to_value(yaml).ok()?;
+    if !json.is_object() { return None; }
+    Some(json)
+}
+
+fn load_manifest(row: &serde_json::Value) -> Option<serde_json::Value> {
+    let id = row["id"].as_str()?;
+    let cache = manifest_cache(id)?;
+    if let Ok(text) = std::fs::read_to_string(&cache) {
+        if let Some(data) = parse_manifest(&text) {
+            if data["PackageIdentifier"] == id && data["PackageVersion"] == row["version"] { return Some(data); }
+        }
+    }
+    let path = row["manifest"].as_str()?;
+    if !path.split('/').all(|segment| !segment.is_empty() && segment != ".." && segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))) { return None; }
+    let url = format!("https://cdn.winget.microsoft.com/cache/{path}");
+    let response = ureq::get(&url).timeout(Duration::from_secs(8)).call().ok()?;
+    if response.header("Content-Length").and_then(|x| x.parse::<usize>().ok()).is_some_and(|n| n > 2_000_000) { return None; }
+    let text = response.into_string().ok()?;
+    if text.len() > 2_000_000 { return None; }
+    let data = parse_manifest(&text)?;
+    if data["PackageIdentifier"] != id || data["PackageVersion"] != row["version"] { return None; }
+    if std::fs::create_dir_all(cache.parent()?).is_ok() { let _ = std::fs::write(cache, text); }
+    Some(data)
 }
 
 /// The catalog Windows mode ships: programs that exist for Windows only,
@@ -56,7 +131,9 @@ fn data_file(name: &str) -> Option<std::path::PathBuf> {
     let user = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
         .map(|b| b.join("windoesnot/winmode/data").join(name));
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../winmode/data").join(name);
     std::iter::once(Some(std::path::PathBuf::from("/usr/share/windoesnot/winmode").join(name))).chain(std::iter::once(user))
+        .chain(std::iter::once(Some(repo)))
         .flatten().find(|p| p.exists())
 }
 
@@ -112,6 +189,160 @@ fn catalog_icon(row: &serde_json::Value) -> Option<gtk::Widget> {
     })
 }
 
+fn windows_icon(row: &serde_json::Value, curated: bool, size: i32) -> Option<gtk::Widget> {
+    if curated { return catalog_icon(row); }
+    let id = row["id"].as_str()?;
+    let dir = std::env::var_os("WINDOESNOT_WINGET_ICONS").map(PathBuf::from)
+        .or_else(|| data_file("winget-icons"))?;
+    let path = dir.join(format!("{id}.png"));
+    if !path.is_file() { return None; }
+    let image = gtk::Image::from_file(path);
+    image.set_pixel_size(size);
+    Some(image.upcast())
+}
+
+fn detail_row(group: &adw::PreferencesGroup, title: &str, value: &str) {
+    if value.trim().is_empty() { return; }
+    let row = adw::ActionRow::builder().title(title).subtitle(value).build();
+    row.add_css_class("property");
+    row.set_subtitle_selectable(true);
+    group.add(&row);
+}
+
+fn manifest_text<'a>(data: &'a serde_json::Value, key: &str) -> &'a str {
+    data[key].as_str().unwrap_or("")
+}
+
+fn add_link(group: &adw::PreferencesGroup, title: &str, url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return; }
+    let row = adw::ActionRow::builder().title(title).subtitle(url).build();
+    row.add_css_class("property");
+    let link = gtk::LinkButton::with_label(url, t("Open"));
+    link.set_valign(gtk::Align::Center);
+    row.add_suffix(&link);
+    group.add(&row);
+}
+
+fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curated: bool) {
+    let name = row["name"].as_str().unwrap_or("").to_owned();
+    let page = adw::NavigationPage::builder().title(&name).build();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(16);
+    root.set_margin_bottom(16);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
+    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    back.add_css_class("flat");
+    back.set_halign(gtk::Align::Start);
+    let nav_back = nav.clone();
+    back.connect_clicked(move |_| { nav_back.pop(); });
+    root.append(&back);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    if let Some(icon) = windows_icon(&row, curated, 96) { header.append(&icon); }
+    let heading = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let title = gtk::Label::new(Some(&name));
+    title.add_css_class("title-1");
+    title.set_xalign(0.0);
+    heading.append(&title);
+    let publisher = gtk::Label::new(Some(row["publisher"].as_str().unwrap_or("")));
+    publisher.set_xalign(0.0);
+    heading.append(&publisher);
+    let badge = gtk::Label::new(Some(t(if curated { "Tested by us" } else { "From winget, untested" })));
+    badge.add_css_class("pill");
+    badge.set_halign(gtk::Align::Start);
+    heading.append(&badge);
+    header.append(&heading);
+    root.append(&header);
+    let note = gtk::Label::new(Some(t("Runs in Windows mode")));
+    note.add_css_class("dim-label");
+    note.set_xalign(0.0);
+    root.append(&note);
+    if !mode_ready() {
+        root.append(&not_set_up());
+    } else {
+        let install = gtk::Button::with_label(t("Install"));
+        install.add_css_class("suggested-action");
+        install.set_halign(gtk::Align::Start);
+        let command = if curated { "install-catalog" } else { "install-winget" };
+        let id = row["id"].as_str().unwrap_or("").to_owned();
+        let webapp = curated && row["source"] == "webapp";
+        install.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            button.set_label(t("Installing …"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let id = id.clone();
+            std::thread::spawn(move || {
+                let output = if webapp {
+                    Command::new("windoesnot-webapp").args(["--create", "--name", "Edgepresso", "https://edgepresso.trade/"]).output().ok()
+                } else { Command::new("windoesnot-winmode").args([command, &id]).output().ok() };
+                let success = output.as_ref().is_some_and(|o| o.status.success()) &&
+                    (webapp || output.as_ref().and_then(|o| std::str::from_utf8(&o.stdout).ok())
+                        .and_then(|s| s.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()))
+                        .is_some_and(|v| v["ok"] == true));
+                let _ = tx.send(success);
+            });
+            let button = button.clone();
+            gtk::glib::timeout_add_local(Duration::from_millis(300), move || match rx.try_recv() {
+                Ok(true) => { button.set_label(t("Installed")); gtk::glib::ControlFlow::Break }
+                Ok(false) => { button.set_label(t("Try again")); button.set_sensitive(true); gtk::glib::ControlFlow::Break }
+                Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                Err(_) => gtk::glib::ControlFlow::Break,
+            });
+        });
+        root.append(&install);
+    }
+    let info = adw::PreferencesGroup::new();
+    info.set_title(t("Information"));
+    detail_row(&info, t("Version"), row["version"].as_str().unwrap_or(""));
+    detail_row(&info, t("Developer"), row["publisher"].as_str().unwrap_or(""));
+    if curated { detail_row(&info, t("License"), licence_label(row["licence"].as_str().unwrap_or(""))); }
+    let tags = row["tags"].as_array().map(|tags| tags.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    detail_row(&info, t("Categories"), &tags);
+    root.append(&info);
+    let short = gtk::Label::new(Some(if curated { row[if german() { "description_de" } else { "description_en" }].as_str().unwrap_or("") } else { "" }));
+    short.set_xalign(0.0);
+    short.set_wrap(true);
+    root.append(&short);
+    let description = gtk::Label::new(None);
+    description.set_xalign(0.0);
+    description.set_wrap(true);
+    description.set_selectable(true);
+    root.append(&description);
+    let links = adw::PreferencesGroup::new();
+    links.set_title(t("Links"));
+    if curated { add_link(&links, t("Website"), row["url"].as_str().unwrap_or("")); }
+    root.append(&links);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&root));
+    page.set_child(Some(&scroller));
+    nav.push(&page);
+    let index_row = if curated {
+        let winget_id = row["wingetId"].as_str().unwrap_or("");
+        index_rows().iter().find(|r| r["id"] == winget_id).cloned()
+    } else { Some(row) };
+    if let Some(index_row) = index_row {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = tx.send(load_manifest(&index_row)); });
+        gtk::glib::timeout_add_local(Duration::from_millis(200), move || match rx.try_recv() {
+            Ok(Some(manifest)) => {
+                let short_text = manifest_text(&manifest, "ShortDescription");
+                if !short_text.is_empty() { short.set_text(short_text); }
+                description.set_text(manifest_text(&manifest, "Description"));
+                detail_row(&info, t("License"), manifest_text(&manifest, "License"));
+                detail_row(&info, t("Installer type"), manifest_text(&manifest, "InstallerType"));
+                add_link(&links, t("Website"), manifest_text(&manifest, "PackageUrl"));
+                add_link(&links, t("Publisher website"), manifest_text(&manifest, "PublisherUrl"));
+                add_link(&links, t("Release notes"), manifest_text(&manifest, "ReleaseNotesUrl"));
+                add_link(&links, t("License"), manifest_text(&manifest, "LicenseUrl"));
+                gtk::glib::ControlFlow::Break
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+        });
+    }
+}
+
 /// Catalog entries that can be shown: with a real icon.
 pub fn shown_catalog() -> Vec<serde_json::Value> {
     catalog_rows().into_iter().filter(|row| catalog_icon(row).is_some()).collect()
@@ -141,6 +372,10 @@ impl WindowsPage {
         title.add_css_class("page-title");
         title.set_xalign(0.0);
         root.append(&title);
+
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some(t("Search Windows programs")));
+        root.append(&search);
 
         let install = gtk::Button::with_label(t("Install a Windows program"));
         install.set_halign(gtk::Align::Start);
@@ -172,6 +407,8 @@ impl WindowsPage {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let catalog = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.append(&catalog);
+        let results = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        content.append(&results);
         let installed_title = gtk::Label::new(Some(t("Installed in Windows mode")));
         installed_title.add_css_class("title-4");
         installed_title.set_xalign(0.0);
@@ -184,7 +421,9 @@ impl WindowsPage {
         scroller.set_child(Some(&content));
         root.append(&scroller);
         let installed_title_weak = installed_title.downgrade();
-        let page = Self { root, list, install: install_button, catalog };
+        let page = Self { root, list, install: install_button, catalog, search, results };
+        let page_for_search = page.clone();
+        page.search.connect_search_changed(move |_| page_for_search.show_search());
         page.install.connect_notify_local(Some("visible"), move |button, _| {
             if let Some(title) = installed_title_weak.upgrade() { title.set_visible(button.is_visible()); }
         });
@@ -195,6 +434,7 @@ impl WindowsPage {
         while let Some(row) = self.list.first_child() { self.list.remove(&row); }
         while let Some(child) = self.catalog.first_child() { self.catalog.remove(&child); }
         let ready = mode_ready();
+        self.show_search();
         self.install.set_visible(ready);
         if !ready {
             // What Windows mode would bring, greyed out below the way to set it up.
@@ -204,6 +444,53 @@ impl WindowsPage {
         }
         self.build_catalog(true);
         self.fill_list();
+    }
+
+    fn show_search(&self) {
+        while let Some(child) = self.results.first_child() { self.results.remove(&child); }
+        let query = self.search.text();
+        if query.trim().is_empty() {
+            self.catalog.set_visible(true);
+            return;
+        }
+        self.catalog.set_visible(false);
+        let matches = search_rows(&shown_catalog(), index_rows(), &query);
+        if matches.is_empty() {
+            self.results.append(&gtk::Label::new(Some(t("No Windows apps found"))));
+            return;
+        }
+        let count = matches.len();
+        for item in matches.into_iter().take(60) {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            row.add_css_class("package-row");
+            if let Some(icon) = windows_icon(&item.row, item.curated, 40) { row.append(&icon); }
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            text.set_hexpand(true);
+            let name = gtk::Label::new(Some(item.row["name"].as_str().unwrap_or("")));
+            name.set_xalign(0.0);
+            text.append(&name);
+            let badge = gtk::Label::new(Some(t(if item.curated { "Tested by us" } else { "From winget, untested" })));
+            badge.add_css_class("caption");
+            badge.add_css_class("dim-label");
+            badge.set_xalign(0.0);
+            text.append(&badge);
+            row.append(&text);
+            let details = gtk::Button::with_label(t("Details"));
+            let data = item.row.clone();
+            let curated = item.curated;
+            details.connect_clicked(move |button| {
+                if let Some(nav) = button.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
+                    show_windows_details(&nav, data.clone(), curated);
+                }
+            });
+            row.append(&details);
+            self.results.append(&row);
+        }
+        if count > 60 {
+            let more = gtk::Label::new(Some(&crate::i18n::tf("Showing {} of {}. Refine the search.", &[&60, &count])));
+            more.add_css_class("dim-label");
+            self.results.append(&more);
+        }
     }
 
     /// The installed Windows programs, below the catalog.
@@ -318,7 +605,7 @@ impl WindowsPage {
             for row in group {
                 let page = self.clone();
                 let (tile, button) = catalog_tile(row, false, move || page.refresh_installed_list());
-                if !ready && row["source"] != "webapp" { tile.set_sensitive(false); }
+                if !ready && row["source"] != "webapp" { button.set_sensitive(false); }
                 if row["source"] == "webapp" && webapp_installed() { show_installed(&button); }
                 if let Some(id) = row["id"].as_str() { buttons.push((id.to_owned(), button)); }
                 grid.insert(&tile, -1);
@@ -422,12 +709,21 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
     text.append(&summary);
     text.append(&meta);
     if hint || is_webapp {
-        let badge = gtk::Label::new(Some(if is_webapp { t("Web app") } else { t("Windows program · runs in Windows mode") }));
+        let badge = gtk::Label::new(Some(if is_webapp { t("Web app") } else { t("Tested by us") }));
         badge.add_css_class("pill");
         badge.set_halign(gtk::Align::Start);
         text.append(&badge);
     }
     tile.append(&text);
+    let details = gtk::Button::with_label(t("Details"));
+    details.set_valign(gtk::Align::Center);
+    let detail_row = row.clone();
+    details.connect_clicked(move |button| {
+        if let Some(nav) = button.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
+            show_windows_details(&nav, detail_row.clone(), true);
+        }
+    });
+    tile.append(&details);
     // Where it comes from, when there is a choice (Office: the Deployment
     // Tool or Microsoft's installation image), as packages offer Flatpak or
     // the repositories.
@@ -558,4 +854,39 @@ fn not_set_up() -> gtk::Box {
     box_.append(&text);
     box_.append(&setup);
     box_
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_index_and_handles_invalid_file() {
+        let path = std::env::temp_dir().join(format!("winget-index-test-{}.json", std::process::id()));
+        std::fs::write(&path, r#"[{"id":"Example.App","name":"Example"}]"#).unwrap();
+        assert_eq!(load_index(&path)[0]["id"], "Example.App");
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(load_index(&path).is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn curated_first_and_no_duplicate_winget_id() {
+        let curated = vec![serde_json::json!({"id":"example","wingetId":"Example.App","name":"Example"})];
+        let index = vec![serde_json::json!({"id":"Other.App","name":"Example Other"}),
+                         serde_json::json!({"id":"Example.App","name":"Example"})];
+        let found = search_rows(&curated, &index, "example");
+        assert_eq!(found.len(), 2);
+        assert!(found[0].curated);
+        assert_eq!(found[1].row["id"], "Other.App");
+    }
+
+    #[test]
+    fn parses_merged_manifest_fixture() {
+        let data = parse_manifest(include_str!("../../tests/fixtures/winget-merged.yaml")).unwrap();
+        assert_eq!(data["PackageIdentifier"], "Example.App");
+        assert_eq!(data["ShortDescription"], "An example program");
+        assert_eq!(data["InstallerType"], "msix");
+        assert_eq!(data["Installers"][0]["Architecture"], "x64");
+    }
 }

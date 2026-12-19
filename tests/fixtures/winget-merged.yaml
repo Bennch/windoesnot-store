@@ -1,0 +1,19 @@
+PackageIdentifier: Example.App
+PackageVersion: 1.2.3
+PackageName: Example
+Publisher: Example Ltd
+ShortDescription: An example program
+Description: |
+  A longer explanation.
+  Second line.
+PublisherUrl: https://example.com/publisher
+PackageUrl: https://example.com/app
+License: MIT
+LicenseUrl: https://example.com/license
+ReleaseNotesUrl: https://example.com/releases
+Tags:
+  - productivity
+InstallerType: msix
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://example.com/setup.msix
