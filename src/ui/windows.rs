@@ -68,11 +68,30 @@ fn search_rows(curated: &[serde_json::Value], index: &[serde_json::Value], query
             .iter().map(|key| row[*key].to_string().to_lowercase()).collect::<Vec<_>>().join(" ");
         words.iter().all(|word| hay.contains(word))
     };
+    // Best first: the name equals the search, starts with it, holds every word, the id holds it; then the rest.
+    let phrase = words.join(" ");
+    let icons = std::env::var_os("WINDOESNOT_WINGET_ICONS").map(PathBuf::from).or_else(|| data_file("winget-icons"));
+    let has_icon = |row: &serde_json::Value| icons.as_ref().is_some_and(|dir|
+        dir.join(format!("{}.png", row["id"].as_str().unwrap_or(""))).is_file());
+    let rank = |row: &serde_json::Value| -> (u8, bool, usize) {
+        let name = row["name"].as_str().unwrap_or("").to_lowercase();
+        let id = row["id"].as_str().or(row["wingetId"].as_str()).unwrap_or("").to_lowercase();
+        let score = if name == phrase { 0 }
+            else if name.starts_with(&phrase) { 1 }
+            else if words.iter().all(|w| name.contains(w.as_str())) { 2 }
+            else if words.iter().all(|w| id.contains(w.as_str())) { 3 }
+            else { 4 };
+        // Equal names: packages with an icon first (the known, checked ones), then the shorter name.
+        (score, !has_icon(row), name.len())
+    };
     let mut result: Vec<Match> = curated.iter().filter(|row| matches(row))
         .map(|row| Match { row: row.clone(), curated: true }).collect();
+    result.sort_by_key(|m| rank(&m.row));
     let curated_ids: std::collections::HashSet<&str> = curated.iter().filter_map(|row| row["wingetId"].as_str()).collect();
-    result.extend(index.iter().filter(|row| matches(row) && !curated_ids.contains(row["id"].as_str().unwrap_or("")))
-        .map(|row| Match { row: row.clone(), curated: false }));
+    let mut found: Vec<Match> = index.iter().filter(|row| matches(row) && !curated_ids.contains(row["id"].as_str().unwrap_or("")))
+        .map(|row| Match { row: row.clone(), curated: false }).collect();
+    found.sort_by_key(|m| rank(&m.row));
+    result.extend(found);
     result
 }
 
@@ -266,30 +285,54 @@ fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curat
         let command = if curated { "install-catalog" } else { "install-winget" };
         let id = row["id"].as_str().unwrap_or("").to_owned();
         let webapp = curated && row["source"] == "webapp";
+        // Why it failed, under the button (the plain error stays in the tooltip).
+        let failure = gtk::Label::new(None);
+        failure.add_css_class("caption");
+        failure.add_css_class("error");
+        failure.set_xalign(0.0);
+        failure.set_wrap(true);
+        failure.set_visible(false);
+        let failure_label = failure.clone();
         install.connect_clicked(move |button| {
             button.set_sensitive(false);
             button.set_label(t("Installing …"));
-            let (tx, rx) = std::sync::mpsc::channel();
+            failure_label.set_visible(false);
+            let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
             let id = id.clone();
             std::thread::spawn(move || {
                 let output = if webapp {
                     Command::new("windoesnot-webapp").args(["--create", "--name", "Edgepresso", "https://edgepresso.trade/"]).output().ok()
                 } else { Command::new("windoesnot-winmode").args([command, &id]).output().ok() };
-                let success = output.as_ref().is_some_and(|o| o.status.success()) &&
-                    (webapp || output.as_ref().and_then(|o| std::str::from_utf8(&o.stdout).ok())
-                        .and_then(|s| s.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()))
-                        .is_some_and(|v| v["ok"] == true));
-                let _ = tx.send(success);
+                let reply = output.as_ref().and_then(|o| std::str::from_utf8(&o.stdout).ok())
+                    .and_then(|s| s.lines().rev().find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()));
+                let ran = output.as_ref().is_some_and(|o| o.status.success());
+                let result = if ran && (webapp || reply.as_ref().is_some_and(|v| v["ok"] == true)) { Ok(()) } else {
+                    let stderr = output.as_ref().map(|o| String::from_utf8_lossy(&o.stderr).trim().to_owned()).unwrap_or_default();
+                    Err(reply.as_ref().and_then(|v| v["error"].as_str().or(v["message"].as_str())).map(str::to_owned)
+                        .unwrap_or(if stderr.is_empty() { "no answer from Windows mode".to_owned() } else { stderr }))
+                };
+                let _ = tx.send(result);
             });
             let button = button.clone();
+            let failure_label = failure_label.clone();
             gtk::glib::timeout_add_local(Duration::from_millis(300), move || match rx.try_recv() {
-                Ok(true) => { button.set_label(t("Installed")); gtk::glib::ControlFlow::Break }
-                Ok(false) => { button.set_label(t("Try again")); button.set_sensitive(true); gtk::glib::ControlFlow::Break }
+                Ok(Ok(())) => { button.set_label(t("Installed")); gtk::glib::ControlFlow::Break }
+                Ok(Err(error)) => {
+                    let reason = if error.contains("AccessDenied") || error.contains("Not allowed") { t("Windows mode isn't allowed for this account.") }
+                        else if error.contains("unknown_winget_app") { t("This program isn't in the winget list any more.") }
+                        else if error.contains("host_unavailable") || error.contains("not_setup") { t("Windows mode isn't ready. Start it in Settings > Windows mode.") }
+                        else { t("Windows couldn't install the program.") };
+                    failure_label.set_text(reason);
+                    failure_label.set_tooltip_text(Some(&error));
+                    failure_label.set_visible(true);
+                    button.set_label(t("Try again")); button.set_sensitive(true); gtk::glib::ControlFlow::Break
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
                 Err(_) => gtk::glib::ControlFlow::Break,
             });
         });
         root.append(&install);
+        root.append(&failure);
     }
     let info = adw::PreferencesGroup::new();
     info.set_title(t("Information"));
@@ -312,9 +355,14 @@ fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curat
     links.set_title(t("Links"));
     if curated { add_link(&links, t("Website"), row["url"].as_str().unwrap_or("")); }
     root.append(&links);
+    // Capped in width like the Linux details, so long texts stay readable.
+    let clamp = adw::Clamp::new();
+    clamp.set_maximum_size(960);
+    clamp.set_child(Some(&root));
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_vexpand(true);
-    scroller.set_child(Some(&root));
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_child(Some(&clamp));
     page.set_child(Some(&scroller));
     nav.push(&page);
     let index_row = if curated {
@@ -407,7 +455,7 @@ impl WindowsPage {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let catalog = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.append(&catalog);
-        let results = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let results = gtk::Box::new(gtk::Orientation::Vertical, 4);
         content.append(&results);
         let installed_title = gtk::Label::new(Some(t("Installed in Windows mode")));
         installed_title.add_css_class("title-4");
@@ -461,29 +509,63 @@ impl WindowsPage {
         }
         let count = matches.len();
         for item in matches.into_iter().take(60) {
+            // Same build as the Linux rows: padding, a 32 px icon (a stand-in when winget has none),
+            // the name in bold, publisher and source below; the whole row opens the details.
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             row.add_css_class("package-row");
-            if let Some(icon) = windows_icon(&item.row, item.curated, 40) { row.append(&icon); }
+            row.add_css_class("package-row-inner");
+            row.set_margin_top(3);
+            row.set_margin_bottom(3);
+            let icon = windows_icon(&item.row, item.curated, 32).unwrap_or_else(|| {
+                let fallback = gtk::Image::from_icon_name("application-x-executable");
+                fallback.set_pixel_size(32);
+                fallback.upcast()
+            });
+            icon.set_size_request(32, 32);
+            icon.set_valign(gtk::Align::Center);
+            row.append(&icon);
             let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
             text.set_hexpand(true);
+            text.set_valign(gtk::Align::Center);
             let name = gtk::Label::new(Some(item.row["name"].as_str().unwrap_or("")));
+            name.add_css_class("heading");
             name.set_xalign(0.0);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             text.append(&name);
-            let badge = gtk::Label::new(Some(t(if item.curated { "Tested by us" } else { "From winget, untested" })));
+            let publisher = item.row["publisher"].as_str().unwrap_or("");
+            let source = t(if item.curated { "Tested by us" } else { "From winget, untested" });
+            let sub = if publisher.is_empty() { source.to_string() } else { format!("{publisher} · {source}") };
+            let badge = gtk::Label::new(Some(&sub));
             badge.add_css_class("caption");
             badge.add_css_class("dim-label");
             badge.set_xalign(0.0);
+            badge.set_ellipsize(gtk::pango::EllipsizeMode::End);
             text.append(&badge);
             row.append(&text);
+            if item.curated {
+                let pill = gtk::Label::new(Some(t("Tested by us")));
+                pill.add_css_class("pill");
+                pill.set_valign(gtk::Align::Center);
+                row.append(&pill);
+            }
             let details = gtk::Button::with_label(t("Details"));
+            details.set_valign(gtk::Align::Center);
             let data = item.row.clone();
             let curated = item.curated;
-            details.connect_clicked(move |button| {
-                if let Some(nav) = button.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
+            let open = move |widget: &gtk::Widget| {
+                if let Some(nav) = widget.ancestor(adw::NavigationView::static_type()).and_downcast::<adw::NavigationView>() {
                     show_windows_details(&nav, data.clone(), curated);
                 }
-            });
+            };
+            let open_button = open.clone();
+            details.connect_clicked(move |button| open_button(button.upcast_ref()));
             row.append(&details);
+            let click = gtk::GestureClick::new();
+            click.connect_released(move |gesture, _, _, _| {
+                open(&gesture.widget());
+            });
+            row.add_controller(click);
+            row.set_cursor_from_name(Some("pointer"));
             self.results.append(&row);
         }
         if count > 60 {
