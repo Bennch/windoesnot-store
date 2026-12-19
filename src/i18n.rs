@@ -156,6 +156,10 @@ const DE: &[(&str, &str)] = &[
     ("{} of {} results", "{} von {} Ergebnissen"),
     // Cards and details
     ("Install", "Installieren"),
+    ("Select All", "Alle auswählen"),
+    ("Select None", "Keine auswählen"),
+    ("Update Selected", "Auswahl aktualisieren"),
+    ("System package sources", "Paketquellen des Systems"),
     ("Installed ({})", "Installiert ({})"),
     ("Remove ({})", "Entfernen ({})"),
     ("Installed: yes – {}", "Installiert: ja – {}"),
