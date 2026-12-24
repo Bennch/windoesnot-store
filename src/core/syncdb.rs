@@ -124,7 +124,7 @@ pub fn last_refreshed() -> Option<SystemTime> {
         .max()
 }
 
-fn has_sync_data(copy: &Path) -> bool {
+pub fn has_sync_data(copy: &Path) -> bool {
     database_files(&copy.join("sync")).next().is_some()
 }
 

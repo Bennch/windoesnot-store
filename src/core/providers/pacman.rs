@@ -85,7 +85,13 @@ impl Pacman {
     }
 
     fn list_foreign_names() -> Result<HashSet<String>> {
-        let output = Self::run_capture(["-Qm"])?;
+        // -Qm against the user copy: a freshly installed system has no system sync databases yet,
+        // and plain -Qm would call every package foreign ("AUR").
+        let dbpath = crate::core::syncdb::query_dbpath();
+        if !crate::core::syncdb::has_sync_data(&dbpath) {
+            return Ok(HashSet::new()); // no repository data at all (offline, first start): do not guess
+        }
+        let output = Self::run_capture([std::ffi::OsStr::new("-Qm"), std::ffi::OsStr::new("--dbpath"), dbpath.as_os_str()])?;
         let mut names = HashSet::new();
         for line in output.lines() {
             let mut parts = line.split_whitespace();

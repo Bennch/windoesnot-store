@@ -110,7 +110,7 @@ fn manifest_cache(id: &str) -> Option<PathBuf> {
 /// cdn.winget.microsoft.com/icons), for packages without a shipped icon.
 fn icon_cache(id: &str) -> Option<PathBuf> {
     let file = manifest_cache(id)?;
-    Some(file.parent()?.parent()?.join("winget-icons").join(format!("{id}.img")))
+    Some(file.parent()?.parent()?.join("winget-icons").join(format!("{id}.png")))
 }
 
 fn fetch_icon(id: &str, manifest: &serde_json::Value) -> Option<PathBuf> {
@@ -124,10 +124,11 @@ fn fetch_icon(id: &str, manifest: &serde_json::Value) -> Option<PathBuf> {
     use std::io::Read;
     response.into_reader().take(1_000_001).read_to_end(&mut bytes).ok()?;
     if bytes.is_empty() || bytes.len() > 1_000_000 { return None; }
-    // Only keep what GTK can actually draw.
-    gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&bytes)).ok()?;
+    // Only keep what GTK can actually draw, stored as PNG: manifests also link .ico files, which
+    // gtk::Image::from_file does not load.
+    let texture = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&bytes)).ok()?;
     std::fs::create_dir_all(path.parent()?).ok()?;
-    std::fs::write(&path, bytes).ok()?;
+    std::fs::write(&path, texture.save_to_png_bytes()).ok()?;
     Some(path)
 }
 
