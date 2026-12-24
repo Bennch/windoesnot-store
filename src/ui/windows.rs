@@ -41,8 +41,12 @@ pub struct WindowsPage {
     results: gtk::Box,
 }
 
+/// Written weekly by windoesnot-winget-refresh (root timer) from Microsoft's source.
+const REFRESHED_INDEX: &str = "/var/lib/windoesnot/winmode/winget-index.json";
+
 fn index_path() -> Option<PathBuf> {
     std::env::var_os("WINDOESNOT_WINGET_INDEX").map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(REFRESHED_INDEX)).filter(|p| p.is_file()))
         .or_else(|| data_file("winget-index.json"))
 }
 
@@ -100,6 +104,31 @@ fn manifest_cache(id: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     Some(base.join("windoesnot-store/winget").join(format!("{id}.yaml")))
+}
+
+/// Icons the Store fetched itself from a package's winget manifest (only
+/// cdn.winget.microsoft.com/icons), for packages without a shipped icon.
+fn icon_cache(id: &str) -> Option<PathBuf> {
+    let file = manifest_cache(id)?;
+    Some(file.parent()?.parent()?.join("winget-icons").join(format!("{id}.img")))
+}
+
+fn fetch_icon(id: &str, manifest: &serde_json::Value) -> Option<PathBuf> {
+    let path = icon_cache(id)?;
+    if path.is_file() { return Some(path); }
+    let url = manifest["Icons"].as_array()?.iter()
+        .filter_map(|icon| icon["IconUrl"].as_str())
+        .find(|url| url.starts_with("https://cdn.winget.microsoft.com/icons/"))?;
+    let response = ureq::get(url).timeout(Duration::from_secs(8)).call().ok()?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    response.into_reader().take(1_000_001).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() > 1_000_000 { return None; }
+    // Only keep what GTK can actually draw.
+    gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&bytes)).ok()?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
 }
 
 fn parse_manifest(text: &str) -> Option<serde_json::Value> {
@@ -213,8 +242,8 @@ fn windows_icon(row: &serde_json::Value, curated: bool, size: i32) -> Option<gtk
     let id = row["id"].as_str()?;
     let dir = std::env::var_os("WINDOESNOT_WINGET_ICONS").map(PathBuf::from)
         .or_else(|| data_file("winget-icons"))?;
-    let path = dir.join(format!("{id}.png"));
-    if !path.is_file() { return None; }
+    let shipped = dir.join(format!("{id}.png"));
+    let path = if shipped.is_file() { shipped } else { icon_cache(id).filter(|p| p.is_file())? };
     let image = gtk::Image::from_file(path);
     image.set_pixel_size(size);
     Some(image.upcast())
@@ -257,7 +286,7 @@ fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curat
     back.connect_clicked(move |_| { nav_back.pop(); });
     root.append(&back);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    if let Some(icon) = windows_icon(&row, curated, 96) { header.append(&icon); }
+    let has_icon = if let Some(icon) = windows_icon(&row, curated, 96) { header.append(&icon); true } else { false };
     let heading = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let title = gtk::Label::new(Some(&name));
     title.add_css_class("title-1");
@@ -371,9 +400,22 @@ fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curat
     } else { Some(row) };
     if let Some(index_row) = index_row {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || { let _ = tx.send(load_manifest(&index_row)); });
+        let want_icon = !has_icon;
+        std::thread::spawn(move || {
+            let manifest = load_manifest(&index_row);
+            // No shipped icon: fetch the one the manifest names, cached for search results too.
+            let icon = manifest.as_ref().filter(|_| want_icon)
+                .and_then(|m| fetch_icon(index_row["id"].as_str().unwrap_or(""), m));
+            let _ = tx.send(manifest.map(|m| (m, icon)));
+        });
+        let header_for_icon = header.clone();
         gtk::glib::timeout_add_local(Duration::from_millis(200), move || match rx.try_recv() {
-            Ok(Some(manifest)) => {
+            Ok(Some((manifest, icon))) => {
+                if let Some(path) = icon {
+                    let image = gtk::Image::from_file(path);
+                    image.set_pixel_size(96);
+                    header_for_icon.prepend(&image);
+                }
                 let short_text = manifest_text(&manifest, "ShortDescription");
                 if !short_text.is_empty() { short.set_text(short_text); }
                 description.set_text(manifest_text(&manifest, "Description"));
