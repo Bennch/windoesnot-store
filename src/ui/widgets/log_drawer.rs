@@ -91,7 +91,8 @@ impl LogDrawer {
         progress_panel.set_margin_end(0);
         progress_panel.set_margin_top(0);
         progress_panel.set_margin_bottom(0);
-        let progress_status = gtk::Label::new(Some(t("Working…")));
+        // Idle until a transaction starts: never claim work that is not running.
+        let progress_status = gtk::Label::new(Some(t("No activity right now")));
         progress_status.add_css_class("transaction-progress-status");
         progress_status.set_wrap(true);
         progress_status.set_lines(1);

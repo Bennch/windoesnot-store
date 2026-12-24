@@ -2442,6 +2442,16 @@ fn themed_css(theme: ThemeMode) -> String {
             box-shadow: none;
             padding: 16px;
         }
+        .skeleton-block {
+            background-color: alpha(currentColor, 0.09);
+            border-radius: 6px;
+            animation: skeleton-pulse 1.2s ease-in-out infinite;
+        }
+        @keyframes skeleton-pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.45; }
+            100% { opacity: 1; }
+        }
         .package-card {
             min-height: 96px;
             padding: 14px 16px;

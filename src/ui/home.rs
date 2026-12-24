@@ -154,18 +154,19 @@ impl HomePage {
             label.set_visible(false);
             label
         };
-        let own_title = section(t("WinDoesNot apps"));
-        let own = card::tile_grid();
-        own.set_visible(false);
-        let popular_title = section(t("Popular"));
-        let popular = card::tile_grid();
-        popular.set_visible(false);
-        let trending_title = section(t("Trending"));
-        let trending = card::tile_grid();
-        trending.set_visible(false);
-        let native_title = section(t("Popular with Arch users"));
-        let native = card::tile_grid();
-        native.set_visible(false);
+        // Sections start visible with skeleton tiles; the loaders swap in the real
+        // apps (or hide a section that stays empty), so the page does not jump.
+        let skeleton_section = |text: &str, count: usize| {
+            let label = section(text);
+            label.set_visible(true);
+            let grid = card::tile_grid();
+            card::show_skeletons(&grid, count);
+            (label, grid)
+        };
+        let (own_title, own) = skeleton_section(t("WinDoesNot apps"), home_data::OWN_APPS.len().min(6));
+        let (popular_title, popular) = skeleton_section(t("Popular"), 6);
+        let (trending_title, trending) = skeleton_section(t("Trending"), 6);
+        let (native_title, native) = skeleton_section(t("Popular with Arch users"), 6);
         let discover_title = section(t("Discover more"));
         let discover = card::tile_grid();
         discover.set_visible(false);
@@ -402,6 +403,7 @@ impl HomePage {
         let (page, ctx, handles) = (self.clone(), ctx.clone(), handles.clone());
         glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
             Ok(offered) => {
+                card::clear_grid(&page.own);
                 for app in home_data::OWN_APPS.iter().filter(|app| offered.contains(app.package)) {
                     page.own.insert(&page.app_tile(app, &ctx, &handles), -1);
                 }
@@ -532,6 +534,7 @@ impl HomePage {
     }
 
     fn fill_native(&self, apps: &[(String, String, String)], ctx: &AppContext, handles: &UiHandles) {
+        card::clear_grid(&self.native);
         for (package, name, summary) in apps {
             let queue = handles.queue.clone();
             let (ctx_details, handles_details) = (ctx.clone(), handles.clone());
@@ -572,6 +575,7 @@ impl HomePage {
     }
 
     fn fill_flathub(&self, title: &gtk::Label, grid: &gtk::FlowBox, hits: &[FlathubApp], ctx: &AppContext, handles: &UiHandles) {
+        card::clear_grid(grid);
         self.append_flathub_tiles(grid, hits, ctx, handles);
         let any = !hits.is_empty();
         title.set_visible(any);

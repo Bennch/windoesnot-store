@@ -135,6 +135,53 @@ where
     (root, button)
 }
 
+/// Grey placeholder with the size of a real tile, shown while a section loads so
+/// the page keeps its layout instead of jumping when the apps arrive.
+pub fn skeleton_tile() -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    root.add_css_class("card");
+    root.add_css_class("package-card");
+    root.add_css_class("skeleton-tile");
+    root.set_hexpand(true);
+    root.set_can_target(false);
+    let block = |w: i32, h: i32| {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        b.add_css_class("skeleton-block");
+        b.set_size_request(w, h);
+        b.set_halign(gtk::Align::Start);
+        b
+    };
+    let icon = block(56, 56);
+    icon.set_valign(gtk::Align::Center);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&block(110, 16));
+    text.append(&block(150, 12));
+    text.append(&block(90, 12));
+    let button = block(84, 34);
+    button.set_valign(gtk::Align::Center);
+    root.append(&icon);
+    root.append(&text);
+    root.append(&button);
+    root
+}
+
+/// Replaces whatever a grid holds with `count` skeleton tiles.
+pub fn show_skeletons(grid: &gtk::FlowBox, count: usize) {
+    clear_grid(grid);
+    for _ in 0..count {
+        grid.insert(&skeleton_tile(), -1);
+    }
+}
+
+/// Removes every tile (real or skeleton) from a grid.
+pub fn clear_grid(grid: &gtk::FlowBox) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+}
+
 /// Equal-width tile grid used by search and the home page.
 pub fn tile_grid() -> gtk::FlowBox {
     let grid = gtk::FlowBox::new();

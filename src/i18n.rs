@@ -316,6 +316,7 @@ const DE: &[(&str, &str)] = &[
     ("Show Logs", "Protokoll anzeigen"),
     ("Hide Logs", "Protokoll ausblenden"),
     ("Working…", "Wird ausgeführt …"),
+    ("No activity right now", "Gerade läuft kein Vorgang"),
     ("Remove more than this program?", "Mehr als dieses Programm entfernen?"),
     ("Removing {} would also remove: {}", "Beim Entfernen von {} würden auch entfernt: {}"),
     ("Your {} Flatpak apps would stop working.", "Deine {} Flatpak-Apps würden nicht mehr funktionieren."),
