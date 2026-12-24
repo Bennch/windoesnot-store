@@ -237,6 +237,17 @@ fn catalog_icon(row: &serde_json::Value) -> Option<gtk::Widget> {
     })
 }
 
+/// Catalog entries carry `"tested": false` until we ran their install in Windows mode.
+fn tested(row: &serde_json::Value) -> bool {
+    row["tested"].as_bool() != Some(false)
+}
+
+fn trust_label(row: &serde_json::Value, curated: bool) -> &'static str {
+    if !curated { t("From winget, untested") }
+    else if tested(row) { t("Tested by us") }
+    else { t("Recommended, not tested yet") }
+}
+
 fn windows_icon(row: &serde_json::Value, curated: bool, size: i32) -> Option<gtk::Widget> {
     if curated { return catalog_icon(row); }
     let id = row["id"].as_str()?;
@@ -295,7 +306,7 @@ fn show_windows_details(nav: &adw::NavigationView, row: serde_json::Value, curat
     let publisher = gtk::Label::new(Some(row["publisher"].as_str().unwrap_or("")));
     publisher.set_xalign(0.0);
     heading.append(&publisher);
-    let badge = gtk::Label::new(Some(t(if curated { "Tested by us" } else { "From winget, untested" })));
+    let badge = gtk::Label::new(Some(trust_label(&row, curated)));
     badge.add_css_class("pill");
     badge.set_halign(gtk::Align::Start);
     heading.append(&badge);
@@ -575,7 +586,7 @@ impl WindowsPage {
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             text.append(&name);
             let publisher = item.row["publisher"].as_str().unwrap_or("");
-            let source = t(if item.curated { "Tested by us" } else { "From winget, untested" });
+            let source = trust_label(&item.row, item.curated);
             let sub = if publisher.is_empty() { source.to_string() } else { format!("{publisher} · {source}") };
             let badge = gtk::Label::new(Some(&sub));
             badge.add_css_class("caption");
@@ -584,7 +595,7 @@ impl WindowsPage {
             badge.set_ellipsize(gtk::pango::EllipsizeMode::End);
             text.append(&badge);
             row.append(&text);
-            if item.curated {
+            if item.curated && tested(&item.row) {
                 let pill = gtk::Label::new(Some(t("Tested by us")));
                 pill.add_css_class("pill");
                 pill.set_valign(gtk::Align::Center);
@@ -832,7 +843,7 @@ pub fn catalog_tile<F: Fn() + Clone + 'static>(row: &serde_json::Value, hint: bo
     text.append(&summary);
     text.append(&meta);
     if hint || is_webapp {
-        let badge = gtk::Label::new(Some(if is_webapp { t("Web app") } else { t("Tested by us") }));
+        let badge = gtk::Label::new(Some(if is_webapp { t("Web app") } else { trust_label(row, true) }));
         badge.add_css_class("pill");
         badge.set_halign(gtk::Align::Start);
         text.append(&badge);

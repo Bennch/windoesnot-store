@@ -34,6 +34,7 @@ const DE: &[(&str, &str)] = &[
     ("Search Windows programs", "Windows-Programme durchsuchen"),
     ("Tested by us", "Von uns getestet"),
     ("From winget, untested", "Aus winget, ungetestet"),
+    ("Recommended, not tested yet", "Empfohlen, noch nicht getestet"),
     ("Showing {} of {}. Refine the search.", "{} von {} Treffern. Suche genauer."),
     ("Runs in Windows mode", "Läuft im Windows-Modus"),
     ("Links", "Links"),
